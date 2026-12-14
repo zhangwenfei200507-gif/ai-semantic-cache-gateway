@@ -45,7 +45,7 @@ def ready():
             raise HTTPException(status_code=503, detail=str(exc)) from exc
     gateway = get_gateway()
     try:
-        gateway.cache.embedding_service.ensure_ready()
+        gateway.embedding_service.ensure_ready()
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -68,7 +68,7 @@ def ready():
     return {
         "ready": True,
         "embedding": {
-            "ready": gateway.cache.embedding_service.is_ready,
+            "ready": gateway.embedding_service.is_ready,
             "model": settings.embedding_model,
         },
         "database": {

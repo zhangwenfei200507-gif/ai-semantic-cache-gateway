@@ -24,6 +24,9 @@ ENV HF_HUB_OFFLINE=1 \
 
 COPY app ./app
 COPY config/providers.yaml ./config/providers.yaml
+COPY config/SOUL.md config/policy.yaml ./config/
+COPY skills ./skills
+COPY docs ./docs
 COPY frontend ./frontend
 
 EXPOSE 8000

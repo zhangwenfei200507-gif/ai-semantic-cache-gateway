@@ -268,6 +268,7 @@ class ModelRouter:
         messages: list[dict],
         registry: CapabilityRegistry | None = None,
         modality_router: ModalityRouter | None = None,
+        route_weights: dict[tuple[str, str], float] | None = None,
     ) -> RoutingDecision:
 
         # --------------------------------------------------------
@@ -356,6 +357,7 @@ class ModelRouter:
             self.ranking.score_many(
                 models,
                 profile,
+                route_weights=route_weights,
             )
         )
 

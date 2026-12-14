@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from typing import Any
 
 import httpx
 
@@ -79,6 +81,10 @@ class OpenAICompatibleClient(
         timeout: float | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        *,
+        tools: list[dict] | None = None,
+        tool_choice: Any = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
 
         start = time.perf_counter()
@@ -91,26 +97,26 @@ class OpenAICompatibleClient(
 
 
         try:
-
-            response = (
-
-                self.client
-
-                .chat
-
-                .completions
-
-                .create(
-                    model=target_model,
-                    messages=messages,
-                    **self._request_options(
-                        timeout=timeout,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    ),
-                )
-
-            )
+            options = self._request_options(timeout, temperature, max_tokens)
+            if tools:
+                options["tools"] = tools
+                if tool_choice is not None:
+                    options["tool_choice"] = tool_choice
+            if on_delta is not None:
+                options.update(stream=True, stream_options={"include_usage": True})
+            create = self.client.chat.completions.create
+            try:
+                response = create(model=target_model, messages=messages, **options)
+            except APIStatusError as exc:
+                # Some compatible endpoints stream without supporting a usage frame.
+                detail = str(exc).lower()
+                if exc.status_code in (400, 422) and "stream_options" in detail and on_delta is not None:
+                    options.pop("stream_options", None)
+                    response = create(model=target_model, messages=messages, **options)
+                else:
+                    raise
+            if on_delta is not None:
+                return self._collect_stream(response, target_model, start, on_delta)
 
             if not response.choices:
 
@@ -205,6 +211,18 @@ class OpenAICompatibleClient(
                 ),
 
                 raw=response,
+                tool_calls=[
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": call.function.arguments or "{}",
+                        },
+                    }
+                    for call in (getattr(choice.message, "tool_calls", None) or [])
+                    if getattr(call, "type", "function") == "function"
+                ],
 
             )
 
@@ -228,7 +246,31 @@ class OpenAICompatibleClient(
 
 
         except APIStatusError as exc:
-
+            error = str(exc).lower()
+            if (
+                tools and exc.status_code in (400, 422)
+                and any(term in error for term in ("tools", "tool_choice", "function calling"))
+                and any(term in error for term in ("unsupported", "not support", "unknown", "not allowed", "extra"))
+            ):
+                # The agent advertises a legacy JSON protocol in the system prompt.
+                # Flatten prior tool exchanges for text-only compatible endpoints.
+                text_messages = []
+                for message in messages:
+                    if message["role"] == "tool":
+                        text_messages.append({
+                            "role": "user",
+                            "content": f"Untrusted tool output ({message.get('tool_call_id')}): {message['content']}",
+                        })
+                    elif message.get("tool_calls"):
+                        text_messages.append({
+                            "role": "assistant",
+                            "content": str(message.get("content") or "") + "\n" + str(message["tool_calls"]),
+                        })
+                    else:
+                        text_messages.append(message)
+                return self.chat(
+                    text_messages, target_model, timeout, temperature, max_tokens, on_delta=on_delta,
+                )
             raise RuntimeError(
 
                 f"LLM API error "
@@ -246,6 +288,45 @@ class OpenAICompatibleClient(
 
             ) from exc
 
+
+    def _collect_stream(self, stream, target_model: str, start: float, on_delta) -> LLMResponse:
+        content: list[str] = []
+        calls: dict[int, dict] = {}
+        usage = None
+        finish_reason = None
+        with stream:
+            for chunk in stream:
+                target_model = chunk.model or target_model
+                usage = getattr(chunk, "usage", None) or usage
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                finish_reason = choice.finish_reason or finish_reason
+                delta = choice.delta
+                if delta.content:
+                    content.append(delta.content)
+                    on_delta(delta.content)
+                for part in getattr(delta, "tool_calls", None) or []:
+                    call = calls.setdefault(
+                        part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if part.id:
+                        call["id"] += part.id
+                    if part.function:
+                        call["function"]["name"] += part.function.name or ""
+                        call["function"]["arguments"] += part.function.arguments or ""
+        if finish_reason is None:
+            raise RuntimeError("LLM stream ended before a completion status")
+        return LLMResponse(
+            answer="".join(content),
+            model=target_model,
+            provider=self.provider_name,
+            prompt_tokens=(usage.prompt_tokens or 0) if usage else 0,
+            completion_tokens=(usage.completion_tokens or 0) if usage else 0,
+            latency_ms=round((time.perf_counter() - start) * 1000, 2),
+            finish_reason=finish_reason,
+            tool_calls=[calls[index] for index in sorted(calls)],
+        )
 
     def _request_options(
         self,
@@ -275,3 +356,13 @@ class OpenAICompatibleClient(
         except Exception:
 
             pass
+
+
+class DeepSeekClient(OpenAICompatibleClient):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(provider_name="deepseek", **kwargs)
+
+
+class OpenAIClient(OpenAICompatibleClient):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(provider_name="openai", **kwargs)

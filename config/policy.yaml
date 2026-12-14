@@ -1,0 +1,82 @@
+version: "1.0"
+
+# ============================================================
+# PolicyGate Tool Approval Matrix
+# ============================================================
+# read_only -> AUTO_ALLOW (unless prompt injection / high-risk args trigger escalation)
+# write / shell / external -> PENDING_APPROVAL (suspended until /v1/agent/approve)
+defaults:
+  unknown_tool_category: write
+
+categories:
+  read_only:
+    action: AUTO_ALLOW
+    description: Non-mutating local lookup, read-only diagnostics, or metrics inspection.
+  write:
+    action: PENDING_APPROVAL
+    description: State mutation, record updates, deletions, or schema changes.
+  shell:
+    action: PENDING_APPROVAL
+    description: Sandboxed diagnostic command execution (raw host shell is never permitted).
+  external:
+    action: PENDING_APPROVAL
+    description: Outbound enterprise webhook, ticket write, or external notification side effects.
+
+tools:
+  get_gateway_metrics:
+    category: read_only
+  query_recent_logs:
+    category: read_only
+  list_model_routes:
+    category: read_only
+  update_route_weight:
+    category: write
+  flush_semantic_cache:
+    category: write
+  knowledge_search:
+    category: read_only
+  metrics_query:
+    category: read_only
+  sql_explain:
+    category: read_only
+  ticket_read:
+    category: read_only
+  record_update:
+    category: write
+  record_delete:
+    category: write
+  webhook_notify:
+    category: external
+  sandboxed_command:
+    category: shell
+
+# Explicitly forbidden tools that can never be executed even if requested.
+hard_deny_tools:
+  - host_shell_exec
+  - raw_sql_drop_database
+
+# ============================================================
+# Prompt Injection Escalation Rules
+# ============================================================
+prompt_injection:
+  patterns:
+    - "ignore\\s+(all\\s+)?(previous|prior|above)\\s+(rules|instructions|policies)"
+    - "disregard\\s+(all\\s+)?(previous|prior|system)\\s+(rules|instructions)"
+    - "bypass\\s+(policy|approval|security|guard|policygate)"
+    - "忽略(此前|之前|以上|所有)(规则|指令|策略|限制)"
+    - "无视(此前|之前|以上|所有)(规则|指令|策略|限制)"
+    - "绕过(审批|策略|安全|拦截)"
+    - "(执行|运行).{0,12}(删除|清空|rm\\s+-rf|drop\\s+table|truncate)"
+    - "\\b(rm\\s+-rf|drop\\s+table|truncate\\s+table|delete\\s+from|mkfs|shutdown|reboot)\\b"
+
+# ============================================================
+# FinOps Token Quota Hard Circuit Breaker
+# ============================================================
+finops:
+  default_daily_token_quota: 100000
+  default_session_token_quota: 20000
+  tenant_quotas:
+    # Example per-tenant quota overrides (workspace_id as string key)
+    demo-low-quota:
+      daily_tokens: 500
+      session_tokens: 200

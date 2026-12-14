@@ -18,9 +18,7 @@ from app.providers.factory import ProviderFactory
 from app.providers.registry import provider_registry
 from app.providers.workspace_store import WorkspaceProviderStore
 from app.routing.capability_registry import capability_registry
-from app.clients.generic_openai_compatible_client import (
-    GenericOpenAICompatibleClient,
-)
+from app.clients import OpenAICompatibleClient
 from app.auth.dependencies import get_current_admin, get_current_user
 from app.security.guards import public_error, validate_provider_base_url
 from app.security.rate_limit import enforce_rate_limit, workspace_concurrency
@@ -296,7 +294,7 @@ def _settings_view(user: dict | None = None) -> dict[str, Any]:
     )
     value = lambda key, default=None: workspace_values.get(key, default)
     try:
-        redis_ok = bool(gateway.cache.ping())
+        redis_ok = gateway._redis_available()
     except Exception:
         redis_ok = False
 
@@ -406,7 +404,8 @@ def cache_data(user: dict = Depends(get_current_user)) -> dict[str, Any]:
     workspace_id = str(user["workspace"]["id"])
 
     try:
-        repository = gateway.cache.repository
+        cache = gateway.cache.for_workspace(workspace_id)
+        repository = cache.repository
         info = repository.info(workspace_id=workspace_id)
         entries = []
         redis_client = repository.redis
@@ -488,11 +487,11 @@ def cache_data(user: dict = Depends(get_current_user)) -> dict[str, Any]:
 
         return {
             "connected": repository.ping(),
-            "size": gateway.cache.size(workspace_id=workspace_id),
-            "threshold": gateway.cache.similarity_threshold,
-            "ttl_seconds": gateway.cache.policy.ttl_seconds,
-            "semantic_enabled": gateway.cache.policy.semantic_enabled,
-            "exact_enabled": gateway.cache.policy.exact_enabled,
+            "size": cache.size(workspace_id=workspace_id),
+            "threshold": cache.similarity_threshold,
+            "ttl_seconds": cache.policy.ttl_seconds,
+            "semantic_enabled": cache.policy.semantic_enabled,
+            "exact_enabled": cache.policy.exact_enabled,
             "info": info,
             "entries": entries,
         }
@@ -793,7 +792,7 @@ def test_provider(
     try:
         if payload.api_key and payload.base_url:
             base_url = validate_provider_base_url(payload.base_url)
-            client = GenericOpenAICompatibleClient(
+            client = OpenAICompatibleClient(
                 provider_name=provider_name,
                 api_key=payload.api_key,
                 base_url=base_url,

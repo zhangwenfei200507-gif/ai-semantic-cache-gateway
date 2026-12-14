@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 
 
@@ -31,6 +32,7 @@ class PerformanceTracker:
             tuple[str, str],
             list[PerformanceSample],
         ] = {}
+        self._workspace_samples: OrderedDict[tuple[str, str, str], list[PerformanceSample]] = OrderedDict()
 
     def record(
         self,
@@ -38,6 +40,8 @@ class PerformanceTracker:
         model: str,
         latency_ms: float,
         success: bool,
+        *,
+        workspace_id: str | None = None,
     ) -> None:
         key = (provider, model)
 
@@ -50,10 +54,14 @@ class PerformanceTracker:
         )
 
         with self._lock:
-            bucket = self._samples.setdefault(
-                key,
-                [],
-            )
+            if workspace_id:
+                scoped = (workspace_id, *key)
+                bucket = self._workspace_samples.setdefault(scoped, [])
+                self._workspace_samples.move_to_end(scoped)
+                if len(self._workspace_samples) > 1000:
+                    self._workspace_samples.popitem(last=False)
+            else:
+                bucket = self._samples.setdefault(key, [])
 
             bucket.append(sample)
 
@@ -182,8 +190,18 @@ class PerformanceTracker:
             len(history)
         )
 
-    def snapshot(self) -> dict:
+    def snapshot(self, *, workspace_id: str | None = None) -> dict:
         with self._lock:
+            if workspace_id is not None:
+                return {
+                    f"{provider}/{model}": {
+                        "latency_ms": round(sum(sample.latency_ms for sample in recent) / len(recent), 2),
+                        "reliability": sum(sample.success for sample in recent) / len(recent),
+                        "samples": len(recent),
+                    }
+                    for (workspace, provider, model), recent in self._workspace_samples.items()
+                    if workspace == workspace_id and recent
+                }
             result = {}
 
             for (

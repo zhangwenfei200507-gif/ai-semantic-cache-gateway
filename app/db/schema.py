@@ -8,13 +8,14 @@ from typing import Any
 from app.db.postgres import direct_connection
 
 
-SCHEMA_VERSION = 4
-SCHEMA_NAME = "004_oauth_authentication"
+SCHEMA_VERSION = 6
+SCHEMA_NAME = "006_agent_run_control"
 
 # Schema validation is immutable for the lifetime of one application process.
 # Re-checking it for every authenticated request creates a fresh PostgreSQL
 # connection during Railway cold starts and makes concurrent page loads queue.
 _schema_verified = False
+_verified_database_url: str | None = None
 _schema_lock = threading.Lock()
 
 SCHEMA_SQL = """
@@ -257,6 +258,150 @@ CREATE INDEX IF NOT EXISTS idx_image_assets_request
 """
 
 
+AGENT_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS agent_migrations (
+    name TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT 'New conversation',
+    model TEXT NOT NULL DEFAULT 'auto',
+    summary TEXT NOT NULL DEFAULT '',
+    summary_token_count INTEGER NOT NULL DEFAULT 0,
+    summary_upto_seq INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    active_tokens INTEGER NOT NULL DEFAULT 0,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_sessions_tenant_user_updated
+    ON agent_sessions(tenant_id, user_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    run_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    trace_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_runs_busy_session
+    ON agent_runs(session_id)
+    WHERE status IN ('RUNNING', 'AWAITING_APPROVAL', 'EXECUTING');
+
+CREATE TABLE IF NOT EXISTS agent_messages (
+    message_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+    tenant_id TEXT NOT NULL,
+    seq_no INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    tool_calls_json TEXT,
+    tool_call_id TEXT,
+    tool_name TEXT,
+    page_context_json TEXT,
+    trace_id TEXT,
+    run_id TEXT REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    token_count INTEGER NOT NULL DEFAULT 0,
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(session_id, seq_no)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_window
+    ON agent_messages(session_id, is_archived, seq_no DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_tenant_trace
+    ON agent_messages(tenant_id, trace_id);
+
+CREATE TABLE IF NOT EXISTS agent_approvals (
+    approval_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL UNIQUE,
+    conversation_run_id TEXT REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    trace_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    user_id TEXT,
+    model TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    tool_arguments_json TEXT NOT NULL,
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    matched_rule TEXT NOT NULL,
+    prompt_injection_detected INTEGER NOT NULL DEFAULT 0,
+    messages_snapshot_json TEXT NOT NULL,
+    loaded_skills_json TEXT NOT NULL,
+    tool_call_id TEXT,
+    remaining_tool_calls_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    step_index INTEGER NOT NULL DEFAULT 0,
+    max_steps INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT,
+    decision_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_approvals_session_status
+    ON agent_approvals(tenant_id, session_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_route_weights (
+    tenant_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    weight DOUBLE PRECISION NOT NULL CHECK(weight BETWEEN 0.0 AND 2.0),
+    updated_by TEXT,
+    trace_id TEXT,
+    reason TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(tenant_id, provider, model)
+);
+"""
+
+SCHEMA_V4_SQL = SCHEMA_SQL
+SCHEMA_V5_SQL = AGENT_SCHEMA_SQL + """
+CREATE INDEX IF NOT EXISTS idx_gateway_history_agent_scope
+    ON gateway_history(workspace_id, user_id, id DESC);
+"""
+SCHEMA_V6_SQL = """
+CREATE TABLE IF NOT EXISTS agent_run_control (
+    run_id TEXT PRIMARY KEY REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+    phase TEXT NOT NULL,
+    snapshot TEXT,
+    seq_no INTEGER NOT NULL,
+    step INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    cost DOUBLE PRECISION NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_control_ready ON agent_run_control(phase, changed_at);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_run ON agent_messages(run_id, seq_no);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace ON agent_runs(tenant_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_profiles (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    PRIMARY KEY(tenant_id, user_id, agent_id)
+);
+"""
+AGENT_SCHEMA_SQL += SCHEMA_V6_SQL
+SCHEMA_SQL = SCHEMA_V4_SQL + SCHEMA_V5_SQL + SCHEMA_V6_SQL
+
+
 def schema_checksum() -> str:
     return hashlib.sha256(SCHEMA_SQL.encode("utf-8")).hexdigest()
 
@@ -266,7 +411,7 @@ def _now() -> str:
 
 
 def apply_schema(database_url: str, *, dry_run: bool = False) -> dict[str, Any]:
-    global _schema_verified
+    global _schema_verified, _verified_database_url
     checksum = schema_checksum()
     with direct_connection(database_url) as conn:
         if dry_run:
@@ -283,16 +428,29 @@ def apply_schema(database_url: str, *, dry_run: bool = False) -> dict[str, Any]:
                 "target_has_schema": bool(row),
             }
 
-        conn.execute(SCHEMA_SQL)
+        # Serialize concurrent deploy/migration jobs on the same database.
+        conn.execute("SELECT pg_advisory_xact_lock(705060005)")
+        has_versions = _table_exists(conn, "schema_migrations")
         existing = conn.execute(
             "SELECT checksum FROM schema_migrations WHERE version = %s",
             (SCHEMA_VERSION,),
-        ).fetchone()
+        ).fetchone() if has_versions else None
         if existing and existing["checksum"] != checksum:
             raise RuntimeError(
                 f"PostgreSQL schema checksum mismatch for migration {SCHEMA_NAME}"
             )
         if not existing:
+            previous = conn.execute(
+                "SELECT checksum FROM schema_migrations WHERE version = 4",
+            ).fetchone() if has_versions else None
+            if previous and previous["checksum"] != hashlib.sha256(SCHEMA_V4_SQL.encode("utf-8")).hexdigest():
+                raise RuntimeError("PostgreSQL schema checksum mismatch for migration 004_oauth_authentication")
+            v5 = conn.execute(
+                "SELECT checksum FROM schema_migrations WHERE version = 5",
+            ).fetchone() if has_versions else None
+            if v5 and v5["checksum"] != hashlib.sha256((SCHEMA_V4_SQL + SCHEMA_V5_SQL).encode()).hexdigest():
+                raise RuntimeError("PostgreSQL schema checksum mismatch for migration 005_agent_session_memory")
+            conn.execute(SCHEMA_V6_SQL if v5 else (SCHEMA_V5_SQL + SCHEMA_V6_SQL if previous else SCHEMA_SQL))
             conn.execute(
                 "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES(%s, %s, %s, %s)",
                 (SCHEMA_VERSION, SCHEMA_NAME, checksum, _now()),
@@ -300,6 +458,7 @@ def apply_schema(database_url: str, *, dry_run: bool = False) -> dict[str, Any]:
         conn.commit()
         with _schema_lock:
             _schema_verified = True
+            _verified_database_url = str(database_url)
         return {
             "version": SCHEMA_VERSION,
             "name": SCHEMA_NAME,
@@ -317,17 +476,18 @@ def _table_exists(conn, table: str) -> bool:
 
 
 def require_schema() -> None:
-    global _schema_verified
+    global _schema_verified, _verified_database_url
     from app.config.settings import settings
 
-    if _schema_verified:
+    database_url = str(settings.database_url or "")
+    if _schema_verified and database_url == _verified_database_url:
         return
 
     with _schema_lock:
-        if _schema_verified:
+        if _schema_verified and database_url == _verified_database_url:
             return
 
-        with direct_connection(str(settings.database_url)) as conn:
+        with direct_connection(database_url) as conn:
             row = conn.execute(
                 "SELECT version, checksum FROM schema_migrations WHERE version = %s",
                 (SCHEMA_VERSION,),
@@ -340,6 +500,7 @@ def require_schema() -> None:
                 raise RuntimeError("PostgreSQL schema checksum mismatch")
 
         _schema_verified = True
+        _verified_database_url = database_url
 
 
 __all__ = [
@@ -349,4 +510,18 @@ __all__ = [
     "require_schema",
     "schema_checksum",
 ]
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    from app.config.settings import settings
+
+    parser = argparse.ArgumentParser(description="Apply the current gateway PostgreSQL schema")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if not settings.database_url:
+        parser.error("DATABASE_URL is required")
+    print(json.dumps(apply_schema(str(settings.database_url), dry_run=args.dry_run), indent=2))
 

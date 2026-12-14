@@ -36,6 +36,7 @@ def _get_pool():
             ConnectionPool, dict_row = _require_driver()
             _pool = ConnectionPool(
                 conninfo=str(settings.database_url),
+                open=True,
                 min_size=max(1, int(settings.database_pool_min_size)),
                 max_size=max(1, int(settings.database_pool_max_size)),
                 timeout=float(settings.database_connect_timeout),

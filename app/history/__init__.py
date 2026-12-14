@@ -1,10 +1,10 @@
-from app.history.service import (
-    HistoryService,
-    history_service,
+from app.history.repository import (
+    HistoryRepository,
+    history_repository,
 )
 
 
 __all__ = [
-    "HistoryService",
-    "history_service",
+    "HistoryRepository",
+    "history_repository",
 ]

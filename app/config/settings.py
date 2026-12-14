@@ -45,14 +45,19 @@ class Settings(BaseSettings):
         ),
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
+
+    def __repr_args__(self):
+        # Pydantic uses this for both str and repr, including assertion errors.
+        return (("app_env", self.app_env),)
 
     # ======================================================
     # Application
     # ======================================================
 
     app_name: str = (
-        "AI Semantic Cache Gateway"
+        "Agent Gateway"
     )
 
     app_version: str = "2.0.0"
@@ -394,6 +399,45 @@ class Settings(BaseSettings):
     resend_api_key: str | None = None
 
     resend_from_email: str | None = None
+
+    # ======================================================
+    # Agent Gateway (Incremental Feature Flag)
+    # ======================================================
+
+    agent_gateway_enabled: bool = False
+    agent_redact_prompt_pii: bool = True
+
+    agent_policy_path: str = str(BASE_DIR / "config" / "policy.yaml")
+
+    agent_soul_path: str = str(BASE_DIR / "config" / "SOUL.md")
+
+    agent_skills_dir: str = str(BASE_DIR / "skills")
+
+    agent_memory_dir: str = str(BASE_DIR / "data" / "agent_memory")
+
+    agent_state_dir: str = str(BASE_DIR / "data" / "agent_gateway")
+
+    agent_session_lock_ttl_seconds: int = 30
+
+    agent_session_lock_wait_seconds: float = 30.0
+
+    agent_default_daily_token_quota: int = 100000
+
+    agent_default_session_token_quota: int = 20000
+
+    agent_max_loop_steps: int = 5
+    agent_approval_ttl_seconds: int = 1800
+    agent_short_term_window_size: int = 12
+    agent_summary_token_threshold: int = 6000
+    agent_context_hard_token_limit: int = 12000
+    agent_summary_model: str = "auto"
+    agent_kb_cache_ttl_seconds: int = 300
+
+    agent_webhook_secret: str | None = None
+
+    agent_memory_top_k: int = 4
+
+    agent_memory_vector_weight: float = 0.55
 
     # ======================================================
     # Provider configuration helpers

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import asynccontextmanager
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.dashboard import router as dashboard_router
@@ -27,6 +30,34 @@ from app.security.guards import csrf_is_valid
 BASE_DIR = Path(__file__).resolve().parents[2]
 
 FRONTEND_DIR = BASE_DIR / "frontend"
+
+
+class ConsoleStaticFiles(StaticFiles):
+    pages = {
+        f"pages/{name}.html"
+        for name in ("requests", "providers", "metrics", "settings", "admin", "system", "cache")
+    }
+    assistant_bookmarks = {
+        "pages/agents.html": "settings",
+        "pages/tools.html": "tools",
+        "pages/memory.html": "memory",
+        "pages/approvals.html": "approvals",
+        "pages/playground.html": "chat",
+    }
+
+    async def get_response(self, path, scope):
+        path = path.replace("\\", "/")
+        if path == "v1" or path.startswith("v1/"):
+            raise HTTPException(404)
+        if scope["method"] in {"GET", "HEAD"}:
+            if path in self.pages:
+                path = "index.html"
+            elif path in self.assistant_bookmarks:
+                return RedirectResponse(f"/?assistant={self.assistant_bookmarks[path]}")
+            elif path == "pages/runs.html":
+                query = urlencode({**Request(scope).query_params, "tab": "runs"})
+                return RedirectResponse(f"/pages/requests.html?{query}")
+        return await super().get_response(path, scope)
 
 
 # ============================================================
@@ -71,13 +102,22 @@ def create_app() -> FastAPI:
         /api/routing/models
     """
 
+    @asynccontextmanager
+    async def lifespan(app):
+        if not settings.agent_gateway_enabled:
+            yield
+            return
+        from app.agent_gateway.worker import run_worker
+        with run_worker():
+            yield
+
     app = FastAPI(
-        title="AI Semantic Cache Gateway",
+        lifespan=lifespan,
+        title="Agent Gateway",
         version="2.0.0",
         description=(
-            "OpenAI-compatible AI gateway with semantic "
-            "cache, automatic model routing, providers, "
-            "history, authentication and observability."
+            "Agent runs, tool approvals, shared memory, model routing "
+            "and OpenAI-compatible inference with optional response caching."
         ),
     )
 
@@ -157,6 +197,25 @@ def create_app() -> FastAPI:
     )
 
     # ========================================================
+    # Agent Gateway API (Feature-Flagged Incremental Module)
+    #
+    # Mounted only when AGENT_GATEWAY_ENABLED=true:
+    #   POST /v1/agent/run
+    #   POST /v1/agent/webhooks/{source}
+    #   POST /v1/agent/approve
+    #   GET  /v1/agent/approvals/{approval_id}
+    #   GET  /v1/agent/traces/{trace_id}
+    #   POST /v1/agent/memory
+    #   GET  /v1/agent/skills
+    #   GET  /v1/agent/health
+    # ========================================================
+
+    if settings.agent_gateway_enabled:
+        from app.agent_gateway.router import router as agent_gateway_router
+
+        app.include_router(agent_gateway_router)
+
+    # ========================================================
     # Authentication API
     #
     #   GET  /api/auth/oauth/{provider}/start
@@ -233,7 +292,7 @@ def create_app() -> FastAPI:
     )
     def api_status() -> dict[str, str]:
         return {
-            "name": "AI Semantic Cache Gateway",
+            "name": "Agent Gateway",
             "version": "2.0.0",
             "status": "running",
         }
@@ -258,7 +317,7 @@ def create_app() -> FastAPI:
 
         app.mount(
             "/",
-            StaticFiles(
+            ConsoleStaticFiles(
                 directory=str(
                     FRONTEND_DIR
                 ),

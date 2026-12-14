@@ -7,9 +7,12 @@ from app.schemas.llm_response import LLMResponse
 class GenericOpenAICompatibleProvider(BaseProvider):
     """Provider adapter for arbitrary OpenAI-compatible text APIs."""
 
-    def __init__(self, client, provider_name: str) -> None:
+    def __init__(self, client, provider_name: str | None = None) -> None:
         super().__init__(client)
-        self.name = provider_name
+        if provider_name is not None:
+            self.name = provider_name
+        if not self.name:
+            raise ValueError("A provider name is required")
 
     def chat(
         self,
@@ -26,4 +29,12 @@ class GenericOpenAICompatibleProvider(BaseProvider):
         return response
 
 
-__all__ = ["GenericOpenAICompatibleProvider"]
+class DeepSeekProvider(GenericOpenAICompatibleProvider):
+    name = "deepseek"
+
+
+class OpenAIProvider(GenericOpenAICompatibleProvider):
+    name = "openai"
+
+
+__all__ = ["GenericOpenAICompatibleProvider", "DeepSeekProvider", "OpenAIProvider"]

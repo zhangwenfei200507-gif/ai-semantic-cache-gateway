@@ -15,6 +15,15 @@ from redis.commands.search.query import Query
 from app.config.settings import settings
 
 
+_COUNT_HIT = """
+if redis.call("HGET", KEYS[1], "workspace_id") == ARGV[1]
+   and redis.call("HGET", KEYS[1], "cache_scope") == ARGV[2]
+   and redis.call("HEXISTS", KEYS[1], "answer") == 1 then
+    return redis.call("HINCRBY", KEYS[1], "hit_count", 1)
+end
+return 0
+"""
+
 
 class CacheRepository:
     """
@@ -164,6 +173,15 @@ class CacheRepository:
     # Exact cache
     # ============================================================
 
+
+    def record_hit(self, key: str, workspace_id: str, cache_scope: str) -> None:
+        # Never recreate an entry that expired between lookup and counting.
+        redis_key = f"{self.key_prefix}{workspace_id}:{key}"
+        try:
+            self.redis.eval(_COUNT_HIT, 1, redis_key, workspace_id, cache_scope)
+        except redis.RedisError:
+            # A statistics failure must not turn a hit into a paid provider call.
+            pass
 
     def find(
         self,
@@ -557,6 +575,22 @@ class CacheRepository:
         except Exception:
 
             pass
+
+    def clear_workspace(self, workspace_id: str) -> int:
+        """Delete exact keys for one workspace and propagate Redis failures."""
+        if not workspace_id or any(char in workspace_id for char in ":*?[]\\"):
+            raise ValueError("A valid workspace ID is required")
+        pattern = f"{self.key_prefix}{workspace_id}:*"
+        deleted = 0
+        batch = []
+        for key in self.redis.scan_iter(match=pattern, count=200):
+            batch.append(key)
+            if len(batch) >= 200:
+                deleted += int(self.redis.delete(*batch))
+                batch = []
+        if batch:
+            deleted += int(self.redis.delete(*batch))
+        return deleted
 
 
     def acquire_request_lock(

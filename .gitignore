@@ -7,6 +7,8 @@ config/*.db
 data/*.db
 data/media/
 data/image_assets.db
+data/agent_memory/
+data/agent_gateway/
 config/runtime_settings.json
 config/providers.json
 *.sqlite
@@ -18,7 +20,8 @@ __pycache__/
 
 # Local verification artifacts may contain account names and generated images.
 test-results/
-ui/
+ui/*
+!ui/screenshots/
 data/routing/
 
 # Local model and build caches.
@@ -33,6 +36,9 @@ models/
 Thumbs.db
 
 # Local development-only material is not part of the public project tree.
-/tests/
+/tests/*
+!/tests/test_agent_session_memory.py
+!/tests/test_agent_runtime_tools.py
+!/tests/agent-drawer.test.cjs
 /docs/PLAYGROUND_IMAGE_FIX.md
 /README_FRONTEND_INTEGRATION.txt

@@ -18,6 +18,7 @@ class LLMResponse:
     finish_reason: str | None = None
     raw: Any = None
     images: list[str] = field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def total_tokens(self) -> int:

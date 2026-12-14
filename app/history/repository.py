@@ -1,14 +1,64 @@
 from __future__ import annotations
 
 import sqlite3
+import math
 import threading
 import uuid
-from datetime import datetime
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from app.cost.cost_calculator import cost_calculator
 from app.db.postgres import get_postgres_connection, postgres_configured
+
+
+def _agent_recent(conn, *, workspace_id, user_id, since=None, status=None, min_latency_ms=None,
+                  model=None, provider=None, keyword=None, limit=50, metrics_only=False):
+    if workspace_id is None or not str(workspace_id).strip() or not str(user_id or "").strip():
+        raise ValueError("Workspace and user scope are required for agent history")
+    clauses = ["workspace_id = ?", "user_id = ?"]
+    params = [workspace_id, str(user_id)]
+    for clause, value in (
+        ("created_at >= ?", since),
+        ("latency_ms >= ?", min_latency_ms),
+        ("model = ?", model),
+        ("provider = ?", provider),
+    ):
+        if value is not None:
+            clauses.append(clause)
+            params.append(value)
+    if status == "error":
+        clauses.append("status IN ('error', 'failed')")
+    elif status == "success":
+        clauses.append("status = 'success'")
+    if keyword:
+        clauses.append("(question LIKE ? OR answer LIKE ? OR error LIKE ? OR request_id LIKE ?)")
+        params.extend([f"%{keyword}%"] * 4)
+    fields = "status, cache_hit, cache_type, latency_ms, total_tokens, cost, saved_cost" if metrics_only else "*"
+    return conn.execute(
+        f"SELECT {fields} FROM gateway_history WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?",
+        (*params, limit),
+    ).fetchall()
+
+
+def _agent_metrics_summary(totals) -> dict:
+    count = int(totals["total_requests"])
+    lookups = int(totals["lookups"])
+    return {
+        "total_requests": count,
+        "exact_hits": int(totals["exact_hits"] or 0),
+        "semantic_hits": int(totals["semantic_hits"] or 0),
+        "cache_lookups": lookups,
+        "cache_hit_rate": round((totals["hits"] or 0) / lookups, 4) if lookups else 0.0,
+        "error_rate": round((totals["errors"] or 0) / count, 4) if count else 0.0,
+        "avg_latency_ms": round(float(totals["avg_latency_ms"] or 0), 2),
+        "p50_latency_ms": round(float(totals["p50_latency_ms"] or 0), 2),
+        "p95_latency_ms": round(float(totals["p95_latency_ms"] or 0), 2),
+        "total_tokens": int(totals["total_tokens"] or 0),
+        "total_cost": round(float(totals["total_cost"] or 0), 10),
+        "saved_cost": round(float(totals["saved_cost"] or 0), 10),
+    }
 
 
 class HistoryRepository:
@@ -139,6 +189,17 @@ class HistoryRepository:
             )
 
 
+            columns = {row["name"] for row in cursor.execute("PRAGMA table_info(gateway_history)")}
+            if "workspace_id" not in columns:
+                try:
+                    cursor.execute("ALTER TABLE gateway_history ADD COLUMN workspace_id TEXT")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
+            cursor.execute(
+                """CREATE INDEX IF NOT EXISTS idx_gateway_history_agent_scope
+                   ON gateway_history(workspace_id, user_id, id DESC)"""
+            )
             conn.commit()
 
             conn.close()
@@ -162,12 +223,7 @@ class HistoryRepository:
         )
 
 
-        created_at = (
-            data.get("created_at")
-            or
-            datetime.utcnow()
-            .isoformat()
-        )
+        created_at = data.get("created_at") or datetime.now(timezone.utc).isoformat()
 
 
         record = {
@@ -177,6 +233,7 @@ class HistoryRepository:
 
             "user_id":
                 data.get("user_id"),
+            "workspace_id": data.get("workspace_id"),
 
 
             "provider":
@@ -286,6 +343,7 @@ class HistoryRepository:
                 (
                     request_id,
                     user_id,
+                    workspace_id,
                     provider,
                     model,
                     question,
@@ -310,6 +368,7 @@ class HistoryRepository:
                 (
                     :request_id,
                     :user_id,
+                    :workspace_id,
                     :provider,
                     :model,
                     :question,
@@ -347,6 +406,39 @@ class HistoryRepository:
     # ============================================================
     # Query
     # ============================================================
+
+    def agent_recent(self, **filters) -> list[dict]:
+        with self.lock, closing(self._connect()) as conn:
+            return [self._with_cost(dict(row)) for row in _agent_recent(conn, **filters)]
+
+    def agent_metrics(self, *, workspace_id, user_id, since, limit=5000) -> dict:
+        with self.lock, closing(self._connect()) as conn:
+            rows = _agent_recent(
+                conn, workspace_id=workspace_id, user_id=user_id, since=since, limit=limit, metrics_only=True,
+            )
+        latencies = sorted(float(row["latency_ms"] or 0) for row in rows)
+
+        def percentile(fraction):
+            if not latencies:
+                return 0
+            index = (len(latencies) - 1) * fraction
+            lower, upper = math.floor(index), math.ceil(index)
+            return latencies[lower] + (index - lower) * (latencies[upper] - latencies[lower])
+
+        return _agent_metrics_summary({
+            "total_requests": len(rows),
+            "lookups": sum(bool(row["cache_hit"]) or row["cache_type"] == "miss" for row in rows),
+            "hits": sum(bool(row["cache_hit"]) for row in rows),
+            "exact_hits": sum(row["cache_type"] == "exact" and bool(row["cache_hit"]) for row in rows),
+            "semantic_hits": sum(row["cache_type"] == "semantic" and bool(row["cache_hit"]) for row in rows),
+            "errors": sum(row["status"] in {"error", "failed"} for row in rows),
+            "avg_latency_ms": sum(latencies) / len(rows) if rows else 0,
+            "p50_latency_ms": percentile(0.5),
+            "p95_latency_ms": percentile(0.95),
+            "total_tokens": sum(int(row["total_tokens"] or 0) for row in rows),
+            "total_cost": sum(float(row["cost"] or 0) for row in rows),
+            "saved_cost": sum(float(row["saved_cost"] or 0) for row in rows),
+        })
 
     def list(
         self,
@@ -694,7 +786,7 @@ class PostgresHistoryRepository:
 
     def save(self, data: dict[str, Any]) -> dict[str, Any]:
         request_id = data.get("request_id") or f"req_{uuid.uuid4().hex[:12]}"
-        created_at = data.get("created_at") or datetime.utcnow().isoformat()
+        created_at = data.get("created_at") or datetime.now(timezone.utc).isoformat()
         user_id = data.get("user_id")
         record = {
             "request_id": request_id,
@@ -723,6 +815,11 @@ class PostgresHistoryRepository:
         with get_postgres_connection() as conn:
             if record["workspace_id"] is None:
                 record["workspace_id"] = self._workspace_for_user(conn, user_id)
+            else:
+                # Named webhook tenants have no numeric workspaces FK. Never
+                # attribute their history to a different workspace by fallback.
+                workspace = str(record["workspace_id"])
+                record["workspace_id"] = int(workspace) if workspace.isdecimal() else None
             conn.execute(
                 """
                 INSERT INTO gateway_history
@@ -736,6 +833,37 @@ class PostgresHistoryRepository:
                 tuple(record.values()),
             )
         return record
+
+    def agent_recent(self, *, workspace_id, **filters) -> list[dict]:
+        with get_postgres_connection() as conn:
+            return [
+                self._with_cost(dict(row))
+                for row in _agent_recent(conn, workspace_id=int(workspace_id), **filters)
+            ]
+
+    def agent_metrics(self, *, workspace_id, user_id, since, limit=5000) -> dict:
+        if workspace_id is None or not str(user_id or "").strip():
+            raise ValueError("Workspace and user scope are required for agent metrics")
+        with get_postgres_connection() as conn:
+            totals = conn.execute(
+                """SELECT COUNT(*) AS total_requests,
+                          COUNT(*) FILTER (WHERE cache_hit OR cache_type = 'miss') AS lookups,
+                          COUNT(*) FILTER (WHERE cache_hit) AS hits,
+                          COUNT(*) FILTER (WHERE cache_type = 'exact' AND cache_hit) AS exact_hits,
+                          COUNT(*) FILTER (WHERE cache_type = 'semantic' AND cache_hit) AS semantic_hits,
+                          COUNT(*) FILTER (WHERE status IN ('error', 'failed')) AS errors,
+                          AVG(latency_ms) AS avg_latency_ms,
+                          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY latency_ms) AS p50_latency_ms,
+                          PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95_latency_ms,
+                          SUM(total_tokens) AS total_tokens, SUM(cost) AS total_cost, SUM(saved_cost) AS saved_cost
+                   FROM (
+                       SELECT cache_hit, cache_type, status, latency_ms, total_tokens, cost, saved_cost
+                       FROM gateway_history WHERE workspace_id = ? AND user_id = ? AND created_at >= ?
+                       ORDER BY id DESC LIMIT ?
+                   ) AS recent""",
+                (int(workspace_id), str(user_id), since, limit),
+            ).fetchone()
+        return _agent_metrics_summary(totals)
 
     def list(
         self,

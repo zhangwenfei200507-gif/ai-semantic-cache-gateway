@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 import json
 from typing import Any, Dict, Optional
 
@@ -66,12 +67,8 @@ class CacheService:
         )
 
 
-        self.repository = (
-            repository
-            if repository is not None
-            else CacheRepository()
-        )
-
+        self._repository = repository
+        self._repository_lock = threading.Lock()
 
         self.embedding_service = (
             embedding_service
@@ -251,6 +248,8 @@ class CacheService:
         workspace_id: str | None = None,
         cache_context: dict[str, Any] | None = None,
     ) -> Optional[str]:
+        if not self.policy.exact_enabled:
+            return None
         key = self._cache_key(messages, cache_context)
 
 
@@ -378,6 +377,11 @@ class CacheService:
     # ==========================================================
 
 
+    def _record_hit(self, key, workspace_id, cache_context):
+        record = getattr(self.repository, "record_hit", None)
+        if record and key and workspace_id:
+            record(key, workspace_id, self._cache_scope(cache_context))
+
     def lookup(
         self,
         messages,
@@ -386,6 +390,8 @@ class CacheService:
     ) -> Dict[str, Any]:
 
 
+        if not self.enabled:
+            return {"hit": False, "type": "bypassed"}
         self.metrics.record_request()
 
 
@@ -404,7 +410,7 @@ class CacheService:
 
             if exact is not None:
 
-
+                self._record_hit(self._cache_key(messages, cache_context), workspace_id, cache_context)
                 self.metrics.record_exact_hit()
 
 
@@ -441,7 +447,7 @@ class CacheService:
 
         if semantic is not None:
 
-
+            self._record_hit(semantic.get("key"), workspace_id, cache_context)
             self.metrics.record_semantic_hit(
                 semantic["similarity"]
             )
@@ -531,6 +537,31 @@ class CacheService:
     # ==========================================================
 
 
+    @property
+    def enabled(self) -> bool:
+        return self.policy.enabled
+
+    def for_workspace(self, workspace_id):
+        policy = self.policy.for_workspace(workspace_id)
+        if policy == self.policy:
+            return self
+        if not policy.enabled:
+            return CacheService(policy=policy, embedding_service=self.embedding_service)
+        return CacheService(policy=policy, repository=self.repository,
+                            embedding_service=self.embedding_service, metrics=self.metrics)
+
+    @property
+    def repository(self):
+        if self._repository is None:
+            with self._repository_lock:
+                if self._repository is None:
+                    self._repository = CacheRepository()
+        return self._repository
+
+    @repository.setter
+    def repository(self, value):
+        self._repository = value
+
     def set(
         self,
         messages,
@@ -540,6 +571,9 @@ class CacheService:
     ) -> None:
 
 
+
+        if not self.enabled:
+            return
 
         if not isinstance(
             answer,
@@ -569,7 +603,7 @@ class CacheService:
         embedding = None
 
 
-        if text:
+        if text and self.policy.semantic_enabled:
 
             embedding = (
                 self.embedding_service.encode(
@@ -637,6 +671,9 @@ class CacheService:
         self.repository.clear(workspace_id=workspace_id)
 
 
+
+    def clear_workspace(self, workspace_id: str) -> int:
+        return self.repository.clear_workspace(workspace_id)
 
     def info(
         self,

@@ -392,7 +392,7 @@ def admin_health(admin: dict = Depends(get_current_admin)) -> dict[str, Any]:
         pass
     embedding = False
     try:
-        embedding = bool(gateway.cache.embedding_service.is_ready)
+        embedding = bool(gateway.embedding_service.is_ready)
     except Exception:
         pass
     return {

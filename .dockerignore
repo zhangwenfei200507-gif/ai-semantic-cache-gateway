@@ -6,6 +6,8 @@ test-results
 config/.env
 config/*.db
 data/*.db
+data/agent_gateway/
+data/agent_memory/
 config/runtime_settings.json
 config/providers.json
 .cache
@@ -13,3 +15,5 @@ config/providers.json
 models
 *.log
 ui
+docs/ui-screenshots/
+docs/PLAYGROUND_IMAGE_FIX.md

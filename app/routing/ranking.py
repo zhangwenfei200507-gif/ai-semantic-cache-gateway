@@ -788,6 +788,7 @@ class RankingEngine:
         self,
         models: list[ModelCapability],
         profile: RequestProfile,
+        route_weights: dict[tuple[str, str], float] | None = None,
     ) -> list[ModelScore]:
 
         if not models:
@@ -998,6 +999,13 @@ class RankingEngine:
             )
 
             reasons: list[str] = []
+            route_weight = (route_weights or {}).get((model.provider, model.model), 1.0)
+            if route_weight == 0:
+                final_score = 0.0
+                reasons.append("route weight set to 0.0 (deprioritized)")
+            elif route_weight != 1.0:
+                final_score = max(0.0, min(1.0, final_score + (route_weight - 1.0) * 0.25))
+                reasons.append(f"custom route weight applied ({route_weight:.2f})")
 
             if row["semantic_score"] >= 0.78:
 
@@ -1183,6 +1191,7 @@ class RankingEngine:
 
         results.sort(
             key=lambda item: (
+                (route_weights or {}).get((item.provider, item.model), 1.0) > 0,
                 item.final_score,
                 item.quality_score,
                 item.reliability_score,

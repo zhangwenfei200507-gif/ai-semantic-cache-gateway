@@ -28,9 +28,7 @@ def count_tokens(
 
 
     return len(
-        encoding.encode(
-            text
-        )
+        encoding.encode(text, disallowed_special=())
     )
 
 

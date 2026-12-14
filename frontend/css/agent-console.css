@@ -1,0 +1,126 @@
+/* Keep the console and its execution timeline on the same reading scale. */
+body .sidebar nav {gap:12px}
+body .sidebar .nav-item {height:36px;font-size:14px}
+body .sidebar .nav-group>p {font-size:12px}
+body .sidebar .nav-group {gap:2px}
+body .sidebar .brand {margin-bottom:17px}
+body .sidebar .brand-name strong {font-size:16px}
+body .main, .ag-dialog {font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif}
+.ag-new {white-space:nowrap;flex-shrink:0}
+.ag-columns {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(310px,1fr);gap:20px;align-items:start}
+.ag-split {grid-template-columns:minmax(300px, .85fr) minmax(0,1.45fr)}
+.ag-board,.ag-form {font-size:15px;line-height:1.55;overflow-wrap:anywhere;color:var(--text)}
+.ag-board :is(h2,h3),.ag-form h2 {font-size:18px;letter-spacing:-.02em;margin:0;color:var(--text)}
+.ag-board :is(header,footer),.ag-form :is(header,footer),.ag-tool,.ag-actions {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.ag-actions {justify-content:flex-start}
+.ag-board>header {padding-bottom:14px;border-bottom:1px solid var(--line)}
+.ag-board footer,.ag-form footer {margin-top:14px}
+.ag-board a:not(.btn),.ag-form a {font-weight:600;text-decoration:none;color:var(--blue)}
+.ag-board a:not(.ag-row,.btn):hover,.ag-form a:hover {text-decoration:underline}
+.ag-board :is(header span,small,footer,.ag-id),.ag-form :is(header span,p),.ag-note p,.ag-empty p {font-size:14px;font-weight:400;color:var(--muted)}
+.ag-board .ag-id {margin:15px 0;font-variant-numeric:tabular-nums}
+.ag-board .ag-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 6px;margin:0 -6px;color:var(--text);border-bottom:1px solid var(--line)}
+.ag-row:last-child {border-bottom:0}
+.ag-row div {min-width:0}
+.ag-row :is(strong,small) {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-row strong {font-weight:600;margin-bottom:4px}
+.ag-board .ag-row:is(:hover,.selected) {background:var(--panel-quiet);color:var(--blue)}
+.ag-board .ag-row.selected {border-left:3px solid var(--blue);padding-left:10px}
+.ag-empty {text-align:center;padding:42px 10px}
+.ag-empty p,.ag-note p,.ag-tool p {margin:5px 0}
+.ag-stats {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin:22px 0}
+.ag-stats dt {color:var(--muted);font-size:14px}
+.ag-stats dd {margin:4px 0 0;font-size:clamp(20px,2vw,30px);font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.ag-strip {display:flex;gap:3px;min-height:20px;overflow:hidden}
+.ag-strip a {display:block;flex:1;background:var(--run-color);border-radius:3px;min-width:1px}
+.ag-strip a:hover {opacity:.7}
+:is(.ag-strip,.ag-board) [data-state] {--run-color:#828f8c}
+:is(.ag-strip,.ag-board) [data-state=COMPLETED] {--run-color:#24966f}
+:is(.ag-strip,.ag-board) :is([data-state=AWAITING_APPROVAL],[data-state=PAUSED],[data-state=PAUSING]) {--run-color:#d38b19}
+:is(.ag-strip,.ag-board) :is([data-state=FAILED],[data-state=DENIED],[data-state=MAX_STEPS_REACHED]) {--run-color:#ce535d}
+:is(.ag-strip,.ag-board) :is([data-state=RUNNING],[data-state=EXECUTING],[data-state=QUEUED]) {--run-color:#537ddb}
+.ag-board .ag-status {display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--text);font-weight:500;flex-shrink:0}
+.ag-status:before {content:"";width:8px;height:8px;background:var(--run-color);border-radius:50%}
+.ag-events {list-style:none;margin:22px 0 0 6px;padding:0}
+.ag-events li {position:relative;padding:0 0 26px 22px;border-left:2px solid var(--line)}
+.ag-events li:last-child {padding-bottom:0;border-color:transparent}
+.ag-events li:before {position:absolute;content:"";width:9px;height:9px;left:-7px;top:6px;background:var(--panel);border:2px solid var(--blue);border-radius:50%}
+.ag-text {white-space:pre-wrap;line-height:1.72;margin-top:6px}
+.ag-board pre,.ag-form pre {white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel-quiet);color:var(--text);padding:14px;border-radius:8px;font-size:13px;max-height:360px;overflow:auto}
+.ag-board summary,.ag-form summary {color:var(--blue);font-size:14px;cursor:pointer}
+.ag-form {display:grid;gap:19px;min-width:0}
+.ag-form [hidden] {display:none}
+.ag-form label:not(.check,[hidden]) {display:grid;gap:7px;color:var(--text);font-weight:600;font-size:14px}
+.ag-form :is(textarea,select,input:not([type=checkbox])) {padding:10px 12px;border-radius:8px;background:var(--panel);color:var(--text);border:1px solid var(--line);width:100%;font:inherit;font-weight:400;font-size:15px;min-width:0}
+.ag-form textarea {resize:vertical;min-height:110px;line-height:1.65}
+.ag-form label.check {display:flex;gap:9px;align-items:center;color:var(--text);font-size:14px}
+.ag-form label.check input {width:17px;height:17px;accent-color:var(--blue);flex-shrink:0}
+.ag-form p {margin:0}
+.ag-tool,.ag-note {padding:16px 0;border-bottom:1px solid var(--line)}
+.ag-tool>div {flex:1;min-width:min(260px,100%)}
+.ag-note:last-child {border:0}
+.ag-dialog {margin:auto;width:min(540px,94vw);padding:24px;border-radius:16px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.ag-dialog::backdrop {background:#0d252559;backdrop-filter:blur(3px)}
+.ag-dialog .icon-btn {display:inline-flex}
+:is(.ag-form,.ag-board,.ag-dialog) :focus-visible {outline:3px solid var(--blue);outline-offset:3px}
+@media(max-width:1150px){
+  .ag-columns {grid-template-columns:minmax(0,1fr)}
+  .ag-split #ag-detail {grid-row:1}
+  .ag-stats {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-height:810px) and (min-width:901px) {
+  body .sidebar {padding-top:12px}
+  body .sidebar .nav-item {height:31px}
+  body .sidebar nav {gap:6px}
+  body .sidebar .brand {margin-bottom:10px}
+}
+@media(max-width:640px) {
+  .ag-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ag-board .ag-row {align-items:flex-start;flex-direction:column;gap:6px}
+  .ag-row div {max-width:100%}
+  .ag-strip {gap:1px}
+  .ag-board,.ag-form {padding:16px}
+  .ag-form header label {max-width:100%}
+  .ag-dialog {padding:4px}
+  .page-heading:has(.ag-new) {align-items:flex-start;flex-direction:column}
+}
+@media(max-width:640px) {
+  body .topbar .drawer-trigger-btn kbd {display:none}
+  body .topbar .topbar-left {min-width:0}
+  body .topbar .topbar-context>span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+}
+@media(max-width:460px) {
+  body .topbar .drawer-trigger-btn span {display:none}
+  body .topbar .drawer-trigger-btn {width:40px;min-width:40px;padding:0;justify-content:center}
+}
+@media(max-width:640px) {
+  .ag-stats dt {min-height:3.1em}
+}
+
+/* Assistant navigation follows the active workspace and stays compact at narrow widths. */
+body .sidebar nav {gap:22px}
+body .sidebar .nav-item {min-height:42px}
+body .sidebar .nav-assistant {width:100%;font-family:inherit;text-align:left;cursor:pointer;background:transparent}
+body .sidebar .nav-assistant[aria-expanded=true] {background:#ffffff14}
+.pending-badge:not([hidden]) {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  background:#ffdf9e;color:#603a05;font-size:12px;font-weight:650;border-radius:20px;
+  min-width:20px;padding:0 6px;line-height:20px;font-variant-numeric:tabular-nums;
+}
+.pending-badge[hidden] {display:none}
+.nav-assistant .pending-badge {margin-left:auto}
+.drawer-trigger-btn {position:relative}
+.drawer-trigger-btn .pending-badge:not([hidden]) {position:absolute;right:-6px;top:-7px}
+.activity-switch {display:flex;gap:22px;align-items:center;border-bottom:1px solid var(--line);margin:14px auto 0;max-width:1536px;width:calc(100% - 64px)}
+@media (max-width:1150px) { .activity-switch {width:calc(100% - 48px)} }
+@media (max-width:650px) { .activity-switch {width:calc(100% - 32px)} }
+.activity-switch a {display:inline-flex;gap:7px;align-items:center;color:var(--muted);font-size:14px;font-weight:600;
+  padding:10px 2px;margin-bottom:-1px;border-bottom:2px solid transparent;text-decoration:none}
+.activity-switch a:is(:hover,[aria-current]) {color:var(--blue);border-bottom-color:var(--blue)}
+.activity-switch svg {width:17px;height:17px}
+@media (max-width:450px) {
+  .activity-switch {gap:14px}
+  .activity-switch a {font-size:13px}
+  .activity-switch svg {display:none}
+}
+

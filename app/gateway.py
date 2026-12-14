@@ -4,9 +4,12 @@ import time
 import threading
 import uuid
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from app.cache.cache_service import CacheService
+from app.embedding.embedding_service import EmbeddingService
+from app.routing.weights import default_route_weights
 from app.config.settings import settings
 from app.context.request_context import RequestContext
 from app.cost.cost_calculator import cost_calculator
@@ -14,6 +17,7 @@ from app.history.repository import history_repository
 from app.lifecycle.lifecycle_manager import LifecycleManager
 
 from app.metrics.gateway_metrics import (
+    AGENT_CACHE_BYPASS_TOTAL,
     CACHE_EXACT_HIT_TOTAL,
     CACHE_HIT_TOTAL,
     CACHE_MISS_TOTAL,
@@ -40,51 +44,11 @@ logger = logging.getLogger(__name__)
 
 class AIGateway:
     """
-    Main AI gateway.
+    Model inference for agent steps and standalone API calls.
 
-    Request flow:
-
-        Client
-            |
-            v
-        AIGateway
-            |
-            +--> Semantic / Exact Cache
-            |       |
-            |       +--> HIT  -> return cached answer
-            |       |
-            |       +--> MISS
-            |
-            v
-        ModelRouter
-            |
-            +--> qwen_classifier
-            |       |
-            |       +--> classify request type
-            |
-            v
-        Candidate Models
-            |
-            +--> qwen_image
-            +--> deepseek
-            +--> openai
-            |
-            v
-        Provider
-            |
-            v
-        Cache
-            |
-            v
-        History / Metrics
-
-    Important project rule:
-
-        There is NO dedicated document provider.
-
-    Documents are classified as request/input content and are
-    handled by the normal routing system. This gateway does not
-    create or call qwen_document.
+    Session, tool, image, manual and streaming requests skip response reuse.
+    The router owns model selection and can read approved workspace weights
+    without constructing an agent runtime. Documents use normal model routes.
     """
 
     def __init__(
@@ -93,6 +57,7 @@ class AIGateway:
         model: str | None = None,
         cache: CacheService | None = None,
         lifecycle_manager: LifecycleManager | None = None,
+        *, embedding_service=None, route_weights=None,
     ) -> None:
 
         # ========================================================
@@ -142,31 +107,12 @@ class AIGateway:
         # Cache
         # ========================================================
 
-        self.cache = (
-            cache
-            or CacheService(
-                similarity_threshold=(
-                    settings.cache_threshold
-                )
-            )
+        self.embedding_service = embedding_service or EmbeddingService()
+        self.cache = cache if cache is not None else CacheService(
+            embedding_service=self.embedding_service, similarity_threshold=settings.cache_threshold,
         )
-
-        # ========================================================
-        # Model Router
-        #
-        # IMPORTANT:
-        #
-        # ModelRouter uses the SAME embedding service owned by
-        # CacheService.
-        #
-        # This prevents creating duplicate embedding models.
-        # ========================================================
-
-        self.model_router = ModelRouter(
-            embedding_service=(
-                self.cache.embedding_service
-            )
-        )
+        self.model_router = ModelRouter(embedding_service=self.embedding_service)
+        self._route_weights = route_weights
 
         # ========================================================
         # Lifecycle
@@ -416,7 +362,7 @@ class AIGateway:
                 "Model cannot be empty"
             )
 
-        if workspace_id:
+        if workspace_id and (settings.database_url or settings.byok_required):
             return ProviderFactory.create_for_workspace(
                 provider=normalized_provider,
                 model=normalized_model,
@@ -469,6 +415,7 @@ class AIGateway:
         messages,
         workspace_id: str | None = None,
         cache_context: dict[str, Any] | None = None,
+        *, cache=None,
     ) -> dict[str, Any]:
         """
         Lookup exact / semantic cache.
@@ -483,8 +430,9 @@ class AIGateway:
             get_semantic()
         """
 
+        cache = self.cache if cache is None else cache
         lookup = getattr(
-            self.cache,
+            cache,
             "lookup",
             None,
         )
@@ -512,7 +460,7 @@ class AIGateway:
         # Exact cache
         # --------------------------------------------------------
 
-        exact = self.cache.get_exact(
+        exact = cache.get_exact(
             messages,
             workspace_id=workspace_id,
             cache_context=cache_context,
@@ -531,7 +479,7 @@ class AIGateway:
         # Semantic cache
         # --------------------------------------------------------
 
-        semantic = self.cache.get_semantic(
+        semantic = cache.get_semantic(
             messages,
             workspace_id=workspace_id,
             cache_context=cache_context,
@@ -561,6 +509,8 @@ class AIGateway:
         self,
         data: dict[str, Any],
         workspace_id: str | None = None,
+        *,
+        redact_output: bool = False,
     ) -> None:
         """
         History persistence must never break the gateway request.
@@ -569,8 +519,14 @@ class AIGateway:
         try:
 
             record = dict(data)
+            if redact_output:
+                from app.agent_gateway.redaction import redact_text
+
+                for field in ("question", "answer", "error"):
+                    if isinstance(record.get(field), str):
+                        record[field] = redact_text(record[field])
             if workspace_id is not None:
-                record["workspace_id"] = int(workspace_id)
+                record["workspace_id"] = workspace_id
             history_repository.save(record)
 
         except Exception:
@@ -646,7 +602,12 @@ class AIGateway:
 
         registry = None
         modality_router = None
-        if workspace_id:
+        route_options = {}
+        if workspace_id and settings.agent_gateway_enabled and normalized in {"", "auto"}:
+            weights = (self._route_weights or default_route_weights()).list(workspace_id)
+            if weights:
+                route_options["route_weights"] = weights
+        if workspace_id and (settings.database_url or settings.byok_required):
             from app.providers.workspace_store import WorkspaceProviderStore
 
             store = WorkspaceProviderStore(workspace_id)
@@ -669,6 +630,7 @@ class AIGateway:
                 messages,
                 registry=registry,
                 modality_router=modality_router,
+                **route_options,
             )
 
         # --------------------------------------------------------
@@ -805,6 +767,12 @@ class AIGateway:
         workspace_id: str | None = None,
         temperature: float | None = 0.7,
         max_tokens: int | None = 1024,
+        *,
+        bypass_cache: bool = False,
+        session_id: str | None = None,
+        tools: list[dict] | None = None,
+        tool_choice: Any = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> GatewayResponse:
 
         start = time.perf_counter()
@@ -851,6 +819,22 @@ class AIGateway:
         )
         # Image generation must not reuse old text answers or expiring image URLs.
         image_request = ModalityRouter._looks_like_image_generation(messages)
+        agent_cache_bypass = bool(bypass_cache or session_id or tools or on_delta)
+        should_bypass_cache = agent_cache_bypass or manual_model or image_request
+        response_cache = self.cache
+        if not should_bypass_cache:
+            if isinstance(response_cache, CacheService):
+                response_cache = response_cache.for_workspace(workspace_scope)
+            should_bypass_cache = not getattr(response_cache, "enabled", True)
+        if agent_cache_bypass:
+            AGENT_CACHE_BYPASS_TOTAL.inc()
+
+        streamed_content = False
+
+        def forward_delta(content: str) -> None:
+            nonlocal streamed_content
+            streamed_content = True
+            on_delta(content)
 
         try:
 
@@ -868,10 +852,10 @@ class AIGateway:
 
             try:
                 cached = (
-                    {"hit": False}
-                    if manual_model or image_request
+                    {"hit": False, "bypassed": True}
+                    if should_bypass_cache
                     else self._lookup_cache(
-                        messages,
+                        messages, cache=response_cache,
                         workspace_id=workspace_scope or str(user_id or "system"),
                         cache_context=cache_context,
                     )
@@ -1152,15 +1136,24 @@ class AIGateway:
                     # Upstream call
                     # ------------------------------------------------
 
+                    upstream_ok = False
                     try:
 
+                        agent_options = {}
+                        if provider_name not in {"qwen_image", "qwen_classifier"}:
+                            if tools:
+                                agent_options.update(tools=tools, tool_choice=tool_choice)
+                            if on_delta is not None:
+                                agent_options["on_delta"] = forward_delta
                         response = provider.chat(
                             messages=messages,
                             model=candidate_model,
                             timeout=request_timeout,
                             temperature=temperature,
                             max_tokens=max_tokens,
+                            **agent_options,
                         )
+                        upstream_ok = isinstance(response, LLMResponse)
 
                     except Exception:
 
@@ -1170,10 +1163,13 @@ class AIGateway:
 
                     finally:
 
-                        PROVIDER_LATENCY_SECONDS.observe(
-                            time.perf_counter()
-                            - provider_start
-                        )
+                        elapsed = time.perf_counter() - provider_start
+                        PROVIDER_LATENCY_SECONDS.observe(elapsed)
+                        if settings.agent_gateway_enabled and workspace_scope:
+                            self.model_router.performance.record(
+                                provider_name, candidate_model, elapsed * 1000, upstream_ok,
+                                workspace_id=workspace_scope,
+                            )
 
                     # ------------------------------------------------
                     # Validate provider response
@@ -1213,8 +1209,8 @@ class AIGateway:
 
                     try:
 
-                        if not manual_model and provider_name != "qwen_image":
-                            self.cache.set(
+                        if not should_bypass_cache and provider_name != "qwen_image":
+                            response_cache.set(
                                 messages,
                                 response.answer,
                                 workspace_id=workspace_scope or str(user_id or "system"),
@@ -1311,7 +1307,7 @@ class AIGateway:
                             False,
 
                         "cache_type":
-                            "miss",
+                            "bypassed" if should_bypass_cache or provider_name == "qwen_image" else "miss",
 
                         "similarity":
                             None,
@@ -1343,7 +1339,7 @@ class AIGateway:
                         "status":
                             "success",
 
-                    }, workspace_id=workspace_scope)
+                    }, workspace_id=workspace_scope, redact_output=agent_cache_bypass)
 
                     # ------------------------------------------------
                     # Lifecycle complete
@@ -1369,7 +1365,7 @@ class AIGateway:
                     return GatewayResponse(
                         llm=response,
                         cache_hit=False,
-                        cache_type="miss",
+                        cache_type="bypassed" if should_bypass_cache or provider_name == "qwen_image" else "miss",
                         similarity=None,
                         threshold=None,
                         context=context,
@@ -1389,7 +1385,10 @@ class AIGateway:
                         exc,
                     )
 
-                    # Continue to next candidate.
+                    # Once a client has observed output, a fallback would concatenate
+                    # unrelated responses into the same message.
+                    if streamed_content:
+                        break
 
                     continue
 
@@ -1436,7 +1435,7 @@ class AIGateway:
                 "error":
                     error_message,
 
-            }, workspace_id=workspace_scope)
+            }, workspace_id=workspace_scope, redact_output=agent_cache_bypass)
 
             raise RuntimeError(
                 "All configured routing candidates failed: "
@@ -1475,6 +1474,12 @@ class AIGateway:
     # Health
     # ============================================================
 
+    @staticmethod
+    def _redis_available():
+        import redis
+        with redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1) as client:
+            return bool(client.ping())
+
     def health(self):
         """
         Gateway health information.
@@ -1483,11 +1488,11 @@ class AIGateway:
         try:
 
             redis_ok = (
-                self.cache.ping()
+                self._redis_available()
             )
 
             cache_size = (
-                self.cache.size()
+                self.cache.size() if self.cache.enabled else 0
             )
 
         except Exception:
@@ -1498,7 +1503,7 @@ class AIGateway:
         try:
 
             cache_info = (
-                self.cache.repository.info()
+                self.cache.repository.info() if self.cache.enabled else {"enabled": False}
             )
 
         except Exception:

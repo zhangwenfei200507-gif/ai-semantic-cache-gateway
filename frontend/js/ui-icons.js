@@ -2,6 +2,11 @@
 "use strict";
 window.gatewayIcon=function(name){
  const paths={
+  runs:'M5 3v5 M5 12v6 M3 3h4v4H3z M3 10h4v4H3z M3 17h4v4H3z M11 5h10 M11 12h7 M11 19h10',
+  agents:'M12 3v4 M10 3h4 M6 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2 M9 12v2 M15 12v2 M2 12v3 M22 12v3',
+  tools:'M4 6h7m4 0h5M4 18h3m4 0h9M4 12h11m4 0h1M11 4h4v4h-4zM15 10h4v4h-4zM7 16h4v4H7z',
+  memory:'M5 4h12a2 2 0 0 1 2 2v14H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M3 18a2 2 0 0 1 2-2h14 M8 8h7 M8 12h4',
+  approvals:'M9 4H5v17h14V4h-4 M9 2h6v4H9z M8 13l3 3 5-6',
   gateway:'M3 6h4l5 6h9 M3 18h4l5-6 M3 12h9 M18 9l3 3-3 3',
   close:'m6 6 12 12 M18 6 6 18',
   code:'m8 6-6 6 6 6 m8-12 6 6-6 6 m-3-15-2 18',

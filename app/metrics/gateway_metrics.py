@@ -59,3 +59,6 @@ REQUEST_LATENCY_SECONDS = Histogram(
 # Backward-compatible aliases used by some existing code.
 REQUEST_TOTAL = GATEWAY_REQUEST_TOTAL
 ERROR_TOTAL = GATEWAY_ERROR_TOTAL
+AGENT_CACHE_BYPASS_TOTAL = Counter(
+    "agent_gateway_cache_bypass_total", "Requests that bypass semantic cache for agent context"
+)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 
 import httpx
@@ -16,7 +17,13 @@ from app.auth.service import authenticate_oauth
 from app.config.settings import settings
 
 
-router = APIRouter(prefix="/api/auth", tags=["auth"])
+@asynccontextmanager
+async def auth_lifespan(_app):
+    init_db()
+    yield
+
+
+router = APIRouter(prefix="/api/auth", tags=["auth"], lifespan=auth_lifespan)
 logger = logging.getLogger(__name__)
 
 
@@ -206,11 +213,6 @@ def _oauth_error(provider: str, exc: Exception) -> RedirectResponse:
         type(exc).__name__,
     )
     return RedirectResponse(_login_url("oauth_failed"), status_code=status.HTTP_303_SEE_OTHER)
-
-
-@router.on_event("startup")
-def startup_auth() -> None:
-    init_db()
 
 
 @router.get("/oauth/{provider}/start", include_in_schema=False)

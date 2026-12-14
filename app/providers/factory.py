@@ -1,12 +1,6 @@
 from __future__ import annotations
 
-from app.clients.deepseek_client import (
-    DeepSeekClient,
-)
-
-from app.clients.openai_client import (
-    OpenAIClient,
-)
+from app.clients import DeepSeekClient, OpenAIClient, OpenAICompatibleClient
 
 from app.clients.qwen_classifier_client import (
     QwenClassifierClient,
@@ -19,20 +13,7 @@ from app.clients.qwen_image_client import (
 from app.config.settings import settings
 from app.config.providers import custom_provider_config
 
-from app.clients.generic_openai_compatible_client import (
-    GenericOpenAICompatibleClient,
-)
-from app.providers.generic_provider import (
-    GenericOpenAICompatibleProvider,
-)
-
-from app.providers.deepseek_provider import (
-    DeepSeekProvider,
-)
-
-from app.providers.openai_provider import (
-    OpenAIProvider,
-)
+from app.providers.generic_provider import DeepSeekProvider, GenericOpenAICompatibleProvider, OpenAIProvider
 
 from app.providers.qwen_classifier_provider import (
     QwenClassifierProvider,
@@ -96,7 +77,7 @@ class ProviderFactory:
                 timeout=max(timeout, 180.0),
             ))
         return GenericOpenAICompatibleProvider(
-            GenericOpenAICompatibleClient(
+            OpenAICompatibleClient(
                 provider_name=provider,
                 api_key=api_key,
                 base_url=base_url,
@@ -346,7 +327,7 @@ class ProviderFactory:
                     f"environment variable {api_key_env} is missing"
                 )
 
-            client = GenericOpenAICompatibleClient(
+            client = OpenAICompatibleClient(
                 provider_name=normalized_provider,
                 api_key=api_key,
                 base_url=str(custom["base_url"]),

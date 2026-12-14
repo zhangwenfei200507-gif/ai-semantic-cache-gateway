@@ -1,23 +1,49 @@
 "use strict";
 
 const PAGES = {
-  dashboard: {title:"Dashboard", subtitle:"Monitor request volume, cache outcomes and provider connections."},
-  playground: {title:"Playground", subtitle:"Run requests and inspect how the gateway handles them."},
+  dashboard: {title:"Overview", subtitle:"Track agent activity and review actions that need your decision."},
+  assistant: {title:"Assistant"},
   cache: {title:"Cache", subtitle:"Inspect stored responses and manage cache entries."},
-  requests: {title:"Requests", subtitle:"Find a request and inspect its result, usage and cache outcome."},
-  providers: {title:"Providers", subtitle:"Connect model providers and manage which models the gateway can use."},
+  requests: {title:"Requests", subtitle:"Review model requests and follow assistant tasks from start to finish."},
+  providers: {title:"Models", subtitle:"Connect model providers and manage which models the gateway can use."},
   metrics: {title:"Analytics", subtitle:"Review recorded usage, cost and latency across your requests."},
   system: {title:"System", subtitle:"Inspect gateway services, Redis and runtime diagnostics."},
   admin: {title:"Admin", subtitle:"Monitor platform users, workspaces and service health."},
   settings: {title:"Settings", subtitle:"Manage your workspace configuration and defaults."}
 };
 const NAV_GROUPS = [
-  {label:"Workspace", items:[["dashboard","/"],["playground","/pages/playground.html"],["requests","/pages/requests.html"]]},
-  {label:"Operations", items:[["metrics","/pages/metrics.html"],["cache","/pages/cache.html"],["providers","/pages/providers.html"],["settings","/pages/settings.html"]]},
-  {label:"Administration", admin:true, items:[["system","/pages/system.html"],["admin","/pages/admin.html"]]},
+  {label:"Workspace", items:[["dashboard","/"],["assistant",null],["requests","/pages/requests.html"]]},
+  {label:"Gateway", items:[["providers","/pages/providers.html"],["metrics","/pages/metrics.html"],["settings","/pages/settings.html"]]},
+  {label:"Administration", admin:true, items:[["admin","/pages/admin.html"],["system","/pages/system.html"]]},
 ];
 
-const state = {user:null};
+const state = {user:null, consoleContext:{}};
+function setConsoleContext(patch){
+  if(!patch){state.consoleContext={};}
+  else{state.consoleContext={...(state.consoleContext||{}),...patch};}
+  window.dispatchEvent(new CustomEvent("ascg:context-change",{detail:getConsoleContext()}));
+}
+function getConsoleContext(){
+  const current=page();
+  const meta=PAGES[current]||PAGES.dashboard;
+  const context=state.consoleContext||{};
+  const params=new URLSearchParams(location.search);
+  return {
+    ...context,
+    route:location.pathname,
+    page:current,
+    title:meta.title,
+    path:location.pathname+location.search,
+    query:context.query||params.get("id")||params.get("section")||null,
+    selected_model:context.selected_model||context.model||null,
+    selected_provider:context.selected_provider||context.provider||null,
+    resource_type:context.resource_type||null,
+    resource_id:context.resource_id||null,
+  };
+}
+window.setConsoleContext=setConsoleContext;
+window.getConsoleContext=getConsoleContext;
+window.getConsoleIdentity=()=>({id:state.user?.id,workspaceId:state.user?.workspace?.id});
 const page=()=>document.body.dataset.page||"dashboard";
 const esc=v=>String(v??"-").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"}[m]));
 const num=v=>Number(v||0).toLocaleString();
@@ -50,14 +76,14 @@ function saveToken(token,remember){
 function clearToken(){
   const token=tokenStore();
   try{
-    window.resetPlaygroundSession?.({removeStored:true});
+    window.resetGlobalChatDrawer?.({removeStored:true});
     const payload=token.split(".")[1]?.replace(/-/g,"+").replace(/_/g,"/");
     const sub=payload?JSON.parse(atob(payload)).sub:"";
     if(sub){
-      const prefix="ascg_chat_v3_"+sub;
+      const prefix="ascg_drawer_v1_"+sub;
       for(let i=localStorage.length-1;i>=0;i--){
         const key=localStorage.key(i)||"";
-        if(key==="ascg_chat_v2_"+sub||key===prefix||key.startsWith(prefix+"_")) localStorage.removeItem(key);
+        if(key.startsWith("ascg_chat_")||key===prefix||key.startsWith(prefix+"_")) localStorage.removeItem(key);
       }
     }
   }catch{}
@@ -131,11 +157,11 @@ async function api(path,options={}){
     }
 
     if(!r.ok){
-      throw new Error(
+      throw Object.assign(new Error(
         typeof data.detail==="string"
           ? data.detail
           : (data.detail ? JSON.stringify(data.detail) : `Request failed (${r.status})`)
-      );
+      ), {status:r.status, detail:data.detail});
     }
 
     return data;
@@ -157,13 +183,15 @@ function statusBadge(v){const s=String(v??"").toLowerCase();const cls=s.includes
 function emptyPanel(title,text){return card(title,`<div class="empty-state"><div class="empty-icon">—</div><strong>${esc(text)}</strong><span>Waiting for backend data.</span></div>`)}
 
 function brand() {
-  return `<a class="brand" href="/" aria-label="Semantic Gateway dashboard"><span class="brand-icon">${uiIcon("gateway")}</span><span class="brand-name"><strong>Semantic Gateway</strong><span>AI cache &amp; routing</span></span></a>`;
+  return `<a class="brand" href="/" aria-label="Agent Gateway dashboard"><span class="brand-icon">${uiIcon("gateway")}</span><span class="brand-name"><strong>Agent Gateway</strong><span>Operations console</span></span></a>`;
 }
 
 function renderNavigation() {
   const current = page();
   document.getElementById("gateway-nav").innerHTML = NAV_GROUPS.filter(group => !group.admin || state.user?.is_admin)
     .map(({label, items}) => `<div class="nav-group"><p>${esc(label)}</p>${items.map(([key, href]) => {
+      if (key === "assistant") return `<button class="nav-item nav-assistant" type="button" data-open-chat-drawer aria-controls="global-chat-drawer" aria-expanded="false">
+        <span class="nav-icon">${uiIcon("playground")}</span><span>Assistant</span><span class="pending-badge" data-pending-count hidden></span></button>`;
       const active = key === current;
       return `<a class="nav-item${active ? " active" : ""}" ${active ? 'aria-current="page"' : ""} href="${href}"><span class="nav-icon">${uiIcon(key)}</span><span>${esc(PAGES[key].title)}</span></a>`;
     }).join("")}</div>`).join("");
@@ -189,15 +217,19 @@ function shell() {
     <button class="logout-btn" id="logout-btn" type="button">${uiIcon("logout")} Sign out</button>`;
   renderNavigation();
 
+  const isMac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+  const kbdHint = isMac ? "⌘J" : "Ctrl+J";
   document.querySelector(".topbar").innerHTML = `<div class="topbar-left">
     <button class="icon-btn mobile-menu-toggle" id="mobile-menu-toggle" type="button" title="Open navigation" aria-label="Open navigation" aria-controls="app-sidebar" aria-expanded="false">${uiIcon("menu")}</button>
     <div class="topbar-context"><span>${uiIcon(current)} ${esc(meta.title)}</span><div id="workspace-label" class="workspace-label"></div></div>
     </div><div class="topbar-actions">
+    <button class="drawer-trigger-btn" id="open-chat-drawer" type="button" title="Toggle Assistant (${kbdHint})" aria-label="Toggle Assistant" aria-controls="global-chat-drawer" aria-expanded="false">${uiIcon("playground")}<span>Assistant</span><kbd>${kbdHint}</kbd><b class="pending-badge" data-pending-count hidden></b></button>
     <button class="icon-btn" id="refresh-page" type="button" title="Refresh page" aria-label="Refresh page">${uiIcon("refresh")}</button>
+    <button class="icon-btn lang-toggle-btn" id="lang-toggle" type="button" data-no-i18n="true" title="切换为简体中文" aria-label="切换为简体中文">中</button>
     <button class="icon-btn" id="theme-toggle" type="button">${uiIcon("theme")}</button>
   </div>`;
 
-  root.insertAdjacentHTML("beforebegin", `<div class="page-heading" id="page-heading"><div><h1>${esc(meta.title)}</h1><p>${esc(meta.subtitle)}</p></div>${current === "dashboard" ? `<a class="btn primary" href="/pages/playground.html">${uiIcon("playground")} Open Playground</a>` : ""}</div>`);
+  root.insertAdjacentHTML("beforebegin", `<div class="page-heading" id="page-heading"><div><h1>${esc(meta.title)}</h1><p>${esc(meta.subtitle)}</p></div></div>`);
 
   const toggle = document.getElementById("mobile-menu-toggle");
   const setMobileNav = (open, restoreFocus = true) => {
@@ -236,13 +268,35 @@ function shell() {
     location.href = "/pages/login.html";
   };
   document.getElementById("refresh-page").onclick = () => location.reload();
+  document.getElementById("lang-toggle").onclick = () => window.toggleLanguage?.();
   document.getElementById("theme-toggle").onclick = () => applyTheme(nextTheme());
   applyTheme(localStorage.getItem("ascg_theme"));
+  window.applyLanguage?.(window.getLanguage?.() || localStorage.getItem("ascg_lang"), {persist:false});
 }
 
 function ensureDesignSystem(){
  if(document.getElementById("design-system-css"))return;
  const link=document.createElement("link");link.id="design-system-css";link.rel="stylesheet";link.href="/css/design-system.css?v=20261119-1";document.head.appendChild(link);
+}
+function loadScriptOnce(id,src){
+ return new Promise((resolve,reject)=>{
+  if(document.getElementById(id)){resolve();return;}
+  const s=document.createElement("script");s.id=id;s.src=src;s.onload=()=>resolve();s.onerror=reject;document.body.appendChild(s);
+ });
+}
+async function ensureGlobalChatDrawer(){
+ if(!document.getElementById("chat-drawer-css")){
+  const css=document.createElement("link");css.id="chat-drawer-css";css.rel="stylesheet";css.href="/css/chat-drawer.css?v=20261212-4";document.head.appendChild(css);
+ }
+ try{
+  if(!window.marked) await loadScriptOnce("vendor-marked","/vendor/marked.umd.js");
+  if(!window.DOMPurify) await loadScriptOnce("vendor-purify","/vendor/purify.min.js");
+  await loadScriptOnce("assistant-panels-js","/js/assistant-panels.js");
+  await loadScriptOnce("global-chat-drawer-js","/js/global-chat-drawer.js?v=20261214-1");
+  window.mountGlobalChatDrawer?.();
+ }catch(err){
+  console.warn("Global chat drawer failed to load:",err);
+ }
 }
 function applyTheme(theme) {
   const value = ["light","dark","sakura"].includes(theme) ? theme : "light";
@@ -281,9 +335,9 @@ async function loadStatus() {
   try {
     const system = await api("/api/system", {timeoutMs:2500});
     const healthy = ["ok", "healthy"].includes(String(system.gateway?.status).toLowerCase()) && system.redis?.connected === true;
-    status.innerHTML = `<a href="/pages/system.html"><span class="service-dot ${healthy ? "healthy" : "degraded"}"></span><span>${healthy ? "Gateway operational" : "Check system status"}</span></a>`;
+    status.innerHTML = `<a href="/pages/admin.html"><span class="service-dot ${healthy ? "healthy" : "degraded"}"></span><span>${healthy ? "Gateway operational" : "Check gateway status"}</span></a>`;
   } catch {
-    status.innerHTML = '<a href="/pages/system.html"><span class="service-dot degraded"></span><span>Status unavailable</span></a>';
+    status.innerHTML = '<a href="/pages/admin.html"><span class="service-dot degraded"></span><span>Status unavailable</span></a>';
   }
 }
 
@@ -292,6 +346,7 @@ const CACHE_OUTCOMES = {
   exact: "Exact hit",
   semantic: "Semantic hit",
   miss: "Miss",
+  bypassed: "Bypassed",
   other: "Unspecified hit",
   unavailable: "No outcome",
 };
@@ -299,6 +354,7 @@ const CACHE_OUTCOMES = {
 function cacheOutcome(record) {
   const kind = String(record.cache_type || "").toLowerCase();
   if (record.cache_hit) return ["exact", "semantic"].includes(kind) ? kind : "other";
+  if (kind === "bypassed") return kind;
   return kind === "miss" ? "miss" : "unavailable";
 }
 
@@ -325,7 +381,7 @@ function requestFailed(record) {
 }
 
 function metricsFromHistory(records) {
-  const cache = {exact:0, semantic:0, miss:0, other:0, unavailable:0};
+  const cache = {exact:0, semantic:0, miss:0, bypassed:0, other:0, unavailable:0};
   const latencies = [];
   let failed = 0, tokens = 0, cost = 0;
   for (const record of records) {
@@ -378,10 +434,32 @@ function bucketChart(items, label, valueFor, format = num) {
   const peak = Math.max(...buckets);
   const formatTime = new Intl.DateTimeFormat(undefined, {timeZone:"UTC", month:"short", day:"numeric", ...(size === hour ? {hour:"2-digit", minute:"2-digit", hour12:false} : {})});
   const stamps = buckets.map((_, index) => formatTime.format(first + index * size));
+  const activePoints = buckets
+    .map((value, index) => ({ value, label: stamps[index] }))
+    .filter(point => point.value > 0);
+  const useCompactColumns = activePoints.length > 0 && activePoints.length <= 6 && buckets.length > activePoints.length;
+
+  if (useCompactColumns) {
+    return `<figure class="histogram histogram-compact" aria-label="${esc(label)} over time, UTC">
+      <div class="histogram-key"><span>${esc(format(peak))}</span><span>0</span></div>
+      <div class="histogram-body">
+        <div class="histogram-plot histogram-plot-compact" aria-hidden="true">${activePoints.map(point => `
+          <div class="histogram-col">
+            <div class="histogram-col-bar-area">
+              <span class="histogram-val">${esc(format(point.value))}</span>
+              <span class="histogram-bar" title="${esc(point.label)}: ${esc(format(point.value))}" style="--bar-height:${peak ? Math.max(8, point.value / peak * 100) : 0}%"></span>
+            </div>
+            <span class="histogram-col-date">${esc(point.label)}</span>
+          </div>`).join("")}</div>
+      </div>
+      <ul class="sr-only">${activePoints.map(point => `<li>${esc(point.label)}: ${esc(format(point.value))}</li>`).join("")}</ul>
+    </figure>`;
+  }
+
   return `<figure class="histogram" aria-label="${esc(label)} over time, UTC">
     <div class="histogram-key"><span>${esc(format(peak))}</span><span>0</span></div>
     <div class="histogram-body">
-      <div class="histogram-plot" aria-hidden="true">${buckets.map((value, index) => `<span title="${esc(stamps[index])}: ${esc(format(value))}" style="--bar-height:${peak ? value / peak * 100 : 0}%"></span>`).join("")}</div>
+      <div class="histogram-plot" aria-hidden="true">${buckets.map((value, index) => `<div class="histogram-slot"><span title="${esc(stamps[index])}: ${esc(format(value))}" style="--bar-height:${peak ? value / peak * 100 : 0}%"></span></div>`).join("")}</div>
       <div class="histogram-dates" aria-hidden="true"><span>${esc(stamps[0])}</span>${stamps.length > 1 ? `<span>${esc(stamps.at(-1))}</span>` : ""}</div>
     </div>
     <ul class="sr-only">${buckets.map((value, index) => `<li>${esc(stamps[index])}: ${esc(format(value))}</li>`).join("")}</ul>
@@ -399,68 +477,193 @@ function latencyLabel(value, decimals = 0) {
   return value == null ? "—" : `${value.toFixed(decimals)} ms`;
 }
 
-async function dashboard() {
+async function agentConsole(view = page()) {
   const root = document.getElementById("page-root");
-  root.innerHTML = '<div class="loading" role="status">Loading dashboard…</div>';
+  root.innerHTML = '<div class="loading" role="status">Loading agent activity…</div>';
   try {
-    const [history, providers, onboarding] = await Promise.all([
-      api("/api/history?limit=100"),
-      api("/api/providers").catch(() => null),
-      api("/api/onboarding").catch(() => null),
-    ]);
-    const records = history.items || [];
-    const metrics = metricsFromHistory(records);
-    const {cache, latencies} = metrics;
-    const recent = records.slice(0,6).map(record => {
-      const id = record.request_id || record.id;
-      return `<tr><td><strong>${esc(short(record.question || "-", 70))}</strong><small class="mono">${esc(short(id || "-", 25))}</small></td><td>${cacheBadge(record)}</td><td>${esc(record.model || "—")}</td><td>${esc(latencyLabel(Number(record.latency_ms) > 0 ? Number(record.latency_ms) : null))}</td><td>${id ? `<button type="button" class="btn small" data-request-detail="${esc(id)}">Inspect<span class="sr-only"> ${esc(id)}</span></button>` : "—"}</td></tr>`;
-    });
-    const connections = (providers?.providers || []).filter(provider => provider.configured);
-    const providerRows = connections.slice(0,5).map(provider => `<div class="provider-row"><div class="provider-mark">${uiIcon("providers")}</div><div><strong>${esc(provider.display_name || provider.name)}</strong><span>${esc(provider.model || "No default model")}</span></div>${statusBadge(provider.verified ? "Verified" : "Needs test")}</div>`).join("");
-    const traffic = `<section class="panel dashboard-traffic">
-      <div class="panel-head"><div><h2>Request volume</h2><p>Recorded traffic by time bucket</p></div><a class="panel-link" href="/pages/metrics.html">Analytics</a></div>
-      ${bucketChart(records, "Requests", () => 1)}
-    </section>`;
-    const outcomes = `<section class="panel dashboard-outcomes">
-      <div class="panel-head"><h2>Cache outcomes</h2><a class="panel-link" href="/pages/cache.html">Open cache</a></div>
-      <div class="cache-hero-value"><strong>${cache.hit_rate == null ? "—" : pct(cache.hit_rate)}</strong><span>cache hit rate</span></div>
-      ${cacheBreakdown(cache)}
-    </section>`;
-    root.innerHTML = `${onboardingCard(onboarding)}
-      <div class="history-scope"><span>${uiIcon("clock")} Recent workspace history</span><span>${num(records.length)} loaded · Up to 100 requests</span></div>
-      <div class="kpi-grid dashboard-kpis">
-        ${kpi("Recorded requests", num(metrics.total_requests), "In this history view", "", "blue")}
-        ${kpi("P95 latency", latencyLabel(latencies.length ? percentile(latencies, .95) : null), "Across measured requests", "", "purple")}
-        ${kpi("Used tokens", num(metrics.total_tokens), "Recorded token usage", "", "cyan")}
-        ${kpi("Recorded cost", moneyShort(metrics.total_cost), "USD", "", "gold")}
-      </div>
-      <div class="dashboard-overview">${outcomes}${traffic}</div>
-      <div class="dashboard-detail">
-        ${card("Recent requests", table(["Request", "Cache", "Model", "Latency", "Action"], recent, "No recorded requests yet."), '<a class="panel-link" href="/pages/requests.html">All requests</a>')}
-        ${card("Provider connections", providerRows || `<p class="muted">${providers ? "No providers connected yet." : "Provider status unavailable."}</p>`, '<a class="panel-link" href="/pages/providers.html">Manage</a>')}
-      </div>`;
-    root.querySelectorAll("[data-request-detail]").forEach(trigger => {
-      trigger.onclick = () => showRequest(trigger.dataset.requestDetail);
-    });
+    await loadScriptOnce("agent-console-js", "/js/agent-console.js?v=20261213-1");
+    await window.renderAgentConsole(root, view);
   } catch (error) {
-    root.innerHTML = `<div class="error-panel"><h2>Dashboard unavailable</h2><p>${esc(error.message)}</p>${button("Retry","btn primary",'id="retry-dashboard"')}</div>`;
-    document.getElementById("retry-dashboard").onclick = dashboard;
+    const detail = String(error.detail || error.message || "");
+    const gatewayDisabled = /disabled/i.test(detail) || /^not found$/i.test(detail.trim());
+    const missingRun = view === "runs" && new URLSearchParams(location.search).has("id") && !gatewayDisabled;
+    const message = missingRun ? "Run not found in this account."
+      : "Enable AGENT_GATEWAY_ENABLED on the local gateway to run agents.";
+    root.innerHTML = '<section class="panel error-panel"><h2>Agent console unavailable</h2><p>' +
+      esc(error.status === 404 ? message : error.message) +
+      '</p><button class="btn" id="retry-console">Retry</button> <a class="btn" href="/pages/requests.html">View requests</a></section>';
+    document.getElementById("retry-console").onclick = () => agentConsole(view);
   }
 }
 
-async function cachePage(){
- const root=document.getElementById("page-root");root.innerHTML=`<div class="loading">Loading cache…</div>`;
- try{
-  const summary=await api("/api/cache");const list=summary.entries||[];
-  const renderRows=(filter="")=>list.filter(x=>`${x.key||""} ${x.question||""} ${x.answer||""}`.toLowerCase().includes(filter.toLowerCase())).map(x=>{const fields=Array.isArray(x.fields)?x.fields.join(", "):Object.keys(x.fields&&typeof x.fields==="object"?x.fields:{}).join(", ");return `<tr><td class="mono">${esc(short(x.key||x.redis_key||"-",32))}</td><td>${statusBadge(x.cache_type||"exact")}</td><td>${esc(short(x.question||"-",50))}</td><td>${esc(short(x.answer||"-",70))}</td><td>${x.similarity==null?"—":Number(x.similarity).toFixed(3)}</td><td>${num(x.hit_count||0)}</td><td>${x.ttl_seconds==null?"—":`${Math.max(0,Math.round(Number(x.ttl_seconds)/60))} min`}</td><td><button class="btn small" data-inspect="${esc(x.key||x.redis_key||"")}">Inspect</button> <button class="btn small danger" data-del="${esc(x.key||x.redis_key||"")}">Delete</button><span class="sr-only">${esc(fields)}</span></td></tr>`}).join("");
-  const bind=()=>{
-   root.querySelectorAll("[data-inspect]").forEach(trigger=>trigger.onclick=()=>{const item=list.find(entry=>(entry.key||entry.redis_key)===trigger.dataset.inspect);if(item)showCacheDetail(item)});
-   root.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{try{await api(`/api/cache/entries/${encodeURIComponent(b.dataset.del)}`,{method:"DELETE"});toast("Entry deleted","success");cachePage()}catch(e){toast(e.message,"error")}});
-  };
-  const headers=["Key","Type","Original Query","Answer","Similarity","Hits","TTL","Actions"];
-  root.innerHTML=`<div class="kpi-grid">${kpi("Cache Entries",num(summary.size),"Current Redis entries","C","blue")}${kpi("Threshold",Number(summary.threshold??0).toFixed(2),"Semantic threshold","◎","green")}${kpi("TTL",`${Math.round(Number(summary.ttl_seconds||0)/60)} min`,"Entry expiration","T","purple")}${kpi("Redis",""+(summary.connected?"Connected":"Offline"),"Cache backend","R","slate")}</div>${card("Cache Controls",`<div class="page-toolbar"><span class="muted">Exact: ${summary.exact_enabled===false?"off":"on"} · Semantic: ${summary.semantic_enabled===false?"off":"on"}</span><div class="table-actions"><a class="btn" href="/pages/settings.html?section=Cache+Settings">Open Cache Settings</a><button class="btn" id="refresh-cache">Refresh</button><button class="btn danger" id="clear-cache">Clear All Cache</button></div></div>`)}${card("Cache Entries",`<div class="page-toolbar compact-toolbar"><input id="cache-search" aria-label="Search cache entries" placeholder="Search key, question or answer…"><span class="muted">${num(list.length)} entries loaded</span></div><div id="cache-table">${table(headers,renderRows(),"No cache entries yet.")}</div>`)}`;
-  document.getElementById("refresh-cache").onclick=cachePage;document.getElementById("cache-search").oninput=e=>{document.getElementById("cache-table").innerHTML=table(headers,renderRows(e.target.value),"No matching cache entries");bind()};document.getElementById("clear-cache").onclick=async()=>{if(!confirm("Clear all cache entries?"))return;try{await api("/api/cache",{method:"DELETE"});toast("Cache cleared","success");cachePage()}catch(e){toast(e.message,"error")}};bind();
- }catch(e){root.innerHTML=`<div class="error-panel"><h2>Cache unavailable</h2><p>${esc(e.message)}</p>${button("Retry","btn primary",'id="retry-cache"')}</div>`;document.getElementById("retry-cache")?.addEventListener("click",cachePage)}
+async function cachePage() {
+  const root = document.getElementById("page-root");
+  root.innerHTML = '<div class="loading">Loading cache…</div>';
+  try {
+    const summary = await api("/api/cache");
+    const list = summary.entries || [];
+    const enabled = summary.exact_enabled !== false || summary.semantic_enabled !== false;
+    const canTest = enabled && summary.connected;
+    const control = (name, active) => `<span class="cache-control-state ${active ? "active" : ""}">${name} ${active ? "on" : "off"}</span>`;
+    const controls = `<div class="cache-control-line">
+      <div>${control("Exact", summary.exact_enabled !== false)}${control("Semantic", summary.semantic_enabled !== false)}</div>
+      <div>
+        <a class="btn" href="/pages/settings.html?section=Cache+Settings">${uiIcon("settings")}Cache settings</a>
+        <button class="btn" id="refresh-cache">${uiIcon("refresh")}Refresh</button>
+        <button class="btn danger" id="clear-cache" ${list.length ? "" : "disabled"}>Clear cache</button>
+      </div>
+    </div>`;
+    const explanation = !summary.connected ? "Redis is offline. Reconnect it to use the response cache."
+      : !enabled ? "Exact and semantic lookups are both off. Enable a lookup method in Cache settings."
+      : "Auto-routed text requests can reuse answers. Agent chats, image generation and manually selected models skip this cache.";
+    const examples = `<section class="cache-guide">
+      <div class="cache-guide-copy">
+        <h3>${list.length ? "How the response cache works" : "No cached answers yet"}</h3>
+        <p>${explanation}</p>
+        <a href="/pages/requests.html">View request history</a>
+      </div>
+      ${canTest ? `<form id="cache-test">
+        <label for="cache-prompt">Test a standalone text request</label>
+        <div class="cache-test-line">
+          <input id="cache-prompt" maxlength="1000" required value="What is a cache hit? Answer in one sentence.">
+          <button type="submit" class="btn primary">Send test</button>
+        </div>
+        <p>Uses Auto routing without chat history. A miss may incur model charges. Only use non-sensitive text.</p>
+        <div id="cache-result" role="status"></div>
+      </form>` : ""}
+    </section>`;
+    root.innerHTML = `
+      <div class="kpi-grid">
+        ${kpi("Cache Entries",num(summary.size),"Reusable workspace answers","C","blue")}
+        ${kpi("Threshold",Number(summary.threshold??0).toFixed(2),"Semantic threshold","◎","green")}
+        ${kpi("TTL",summary.ttl_seconds ? Math.round(summary.ttl_seconds/60)+" min" : "—","Entry expiration","T","purple")}
+        ${kpi("Redis",summary.connected ? "Connected" : "Offline","Cache backend","R","slate")}
+      </div>
+      ${card("Cache controls", controls + examples)}
+      <div id="cache-list"></div>`;
+
+    function displayEntries(entries) {
+      const host = root.querySelector("#cache-list");
+      host.innerHTML = "";
+      if (!entries.length) return;
+      host.innerHTML = card("Cache entries", `<div class="page-toolbar compact-toolbar">
+        <input id="cache-search" aria-label="Search cache entries" placeholder="Search key, question or answer…">
+        <span class="muted" id="cache-count"></span>
+      </div><div id="cache-table"></div>`);
+      const search = host.querySelector("#cache-search");
+      const render = () => {
+        const filter = search.value.trim().toLowerCase();
+        const visible = entries.filter(x => [x.key, x.question, x.answer].join(" ").toLowerCase().includes(filter));
+        host.querySelector("#cache-count").textContent = `${visible.length} of ${entries.length} shown`;
+        const rows = visible.map(x => `<tr>
+          <td class="mono">${esc(short(x.key || x.redis_key || "-", 28))}</td>
+          <td>${statusBadge(x.cache_type || "exact")}</td>
+          <td>${esc(short(x.question || "-", 60))}</td>
+          <td>${esc(short(x.answer || "-", 80))}</td>
+          <td>${x.similarity == null ? "—" : Number(x.similarity).toFixed(3)}</td>
+          <td>${num(x.hit_count || 0)}</td>
+          <td>${x.ttl_seconds == null || x.ttl_seconds < 0 ? "—" : Math.ceil(x.ttl_seconds / 60) + " min"}</td>
+          <td><button class="btn small" data-inspect="${esc(x.key || x.redis_key)}">Inspect</button>
+          <button class="btn small danger" data-del="${esc(x.key || x.redis_key)}">Delete</button></td>
+        </tr>`);
+        host.querySelector("#cache-table").innerHTML = table(
+          ["Key","Type","Original query","Answer","Similarity","Hits","TTL","Actions"], rows, "No matching cache entries"
+        );
+      };
+      search.oninput = render;
+      host.onclick = async event => {
+        const button = event.target.closest("[data-inspect],[data-del]");
+        if (!button) return;
+        if (button.dataset.inspect) {
+          const item = entries.find(entry => (entry.key || entry.redis_key) === button.dataset.inspect);
+          if (item) showCacheDetail(item);
+          return;
+        }
+        try {
+          await api("/api/cache/entries/" + encodeURIComponent(button.dataset.del), {method:"DELETE"});
+          toast("Entry deleted","success");
+          await cachePage();
+        } catch (err) { toast(err.message,"error"); }
+      };
+      render();
+    }
+
+    displayEntries(list);
+    root.querySelector("#refresh-cache").onclick = cachePage;
+    const clear = root.querySelector("#clear-cache");
+    clear.onclick = async () => {
+      if (!confirm("Clear all cached answers in this workspace?")) return;
+      try {
+        await api("/api/cache", {method:"DELETE"});
+        toast("Cache cleared","success");
+        await cachePage();
+      } catch (err) { toast(err.message,"error"); }
+    };
+    const form = root.querySelector("#cache-test");
+    if (!form) return;
+    const input = form.querySelector("input");
+    const submit = form.querySelector("button");
+    const result = form.querySelector("#cache-result");
+    input.oninput = () => {
+      result.textContent = "";
+      submit.textContent = "Send test";
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const prompt = input.value.trim();
+      if (!prompt || submit.disabled) return;
+      input.readOnly = submit.disabled = true;
+      result.textContent = "Checking the response cache…";
+      try {
+        const {response} = await api("/api/playground", {
+          method:"POST", timeoutMs:180000,
+          body:JSON.stringify({model:"auto", messages:[{role:"user", content:prompt}]}),
+        });
+        if (!form.isConnected) return;
+        const hit = response.cache_hit;
+        const isImage = response.llm?.images?.length;
+        const outcome = hit ? (response.cache_type === "semantic" ? "Semantic hit" : "Exact hit")
+          : isImage ? "Image request skipped the cache" : "Cache miss";
+        result.textContent = outcome;
+        submit.textContent = "Send again";
+        let updated;
+        try {
+          updated = await api("/api/cache");
+        } catch {
+          result.textContent += ". Refresh to check stored entries.";
+          return;
+        }
+        if (!form.isConnected) return;
+        const entries = updated.entries || [];
+        if (!hit && !isImage) {
+          result.textContent += entries.some(item => item.question === prompt)
+            ? ". Answer stored. Send again to check reuse."
+            : ". No matching entry found. Check cache settings and answer length.";
+        }
+        root.querySelector(".kpi-card strong").textContent = num(updated.size);
+        clear.disabled = !entries.length;
+        root.querySelector(".cache-guide h3").textContent = entries.length ? "How the response cache works" : "No cached answers yet";
+        displayEntries(entries);
+      } catch (err) {
+        result.textContent = err.message || "Test failed.";
+      } finally {
+        submit.disabled = input.readOnly = false;
+      }
+    };
+  } catch (err) {
+    root.innerHTML = `<div class="error-panel"><h2>Cache unavailable</h2><p>${esc(err.message)}</p><button class="btn primary" id="retry-cache">Retry</button></div>`;
+    root.querySelector("#retry-cache").onclick = cachePage;
+  }
+}
+
+function requestActivity() {
+  const tasks = new URLSearchParams(location.search).get("tab") === "runs";
+  document.getElementById("page-heading").insertAdjacentHTML("afterend", `
+    <nav class="activity-switch" aria-label="Request history">
+      <a href="/pages/requests.html" ${tasks ? "" : 'aria-current="page"'}>${uiIcon("requests")}<span>Model requests</span></a>
+      <a href="/pages/requests.html?tab=runs" ${tasks ? 'aria-current="page"' : ""}>${uiIcon("runs")}<span>Assistant tasks</span></a>
+    </nav>`);
+  return tasks ? agentConsole("runs") : requestsPage();
 }
 
 async function requestsPage(){
@@ -468,7 +671,7 @@ async function requestsPage(){
  try{
   const d=await api("/api/requests?limit=500");const items=d.items||[];let currentPage=1;const pageSize=20;
   const render=()=>{const q=(document.getElementById("request-search")?.value||"").toLowerCase(),type=document.getElementById("request-cache-filter")?.value||"",status=document.getElementById("request-status-filter")?.value||"";const filtered=items.filter(x=>{const text=`${x.request_id||""} ${x.question||""} ${x.provider||""} ${x.model||""}`.toLowerCase();return(!q||text.includes(q))&&(!type||cacheOutcome(x)===type)&&(!status||String(x.status||"")===status)});const pages=Math.max(1,Math.ceil(filtered.length/pageSize));currentPage=Math.min(currentPage,pages);const shown=filtered.slice((currentPage-1)*pageSize,currentPage*pageSize);const rows=shown.map(x=>`<tr><td class="mono">${esc(short(x.request_id||x.id||"-",22))}</td><td>${esc(short(x.question||"-",70))}</td><td>${esc(x.provider||"-")}</td><td>${esc(x.model||"-")}</td><td>${cacheBadge(x)}</td><td>${num(x.consumed_tokens??x.total_tokens)}</td><td>${num(x.saved_tokens)}</td><td>${money(x.cost)}</td><td><button class="btn small" data-view="${esc(x.request_id||x.id||"")}">View</button></td></tr>`);document.getElementById("request-table").innerHTML=table(["Request","Question","Provider","Model","Cache","Used","Saved","Cost","Action"],rows,"No matching request history");document.getElementById("request-page-label").textContent=`Page ${currentPage} / ${pages} · ${filtered.length} records`;document.getElementById("request-prev").disabled=currentPage<=1;document.getElementById("request-next").disabled=currentPage>=pages;root.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>showRequest(b.dataset.view))};
-  root.innerHTML=`<div class="kpi-grid">${kpi("Recorded Requests",num(items.length),"Up to 500 recent requests","R","blue")}${kpi("Used Tokens",num(items.reduce((n,x)=>n+Number(x.consumed_tokens??x.total_tokens??0),0)),"Recorded usage","T","cyan")}${kpi("Saved Tokens",num(items.reduce((n,x)=>n+Number(x.saved_tokens||0),0)),"Estimated cache savings","S","green")}${kpi("Total Cost",moneyShort(items.reduce((n,x)=>n+Number(x.cost||0),0)),"Calculated from provider pricing","$","gold")}</div>${card("Request History",`<div class="page-toolbar compact-toolbar"><input id="request-search" aria-label="Search requests" placeholder="Search request, question, provider…"><select id="request-cache-filter" aria-label="Cache outcome"><option value="">All cache types</option><option value="exact">Exact</option><option value="semantic">Semantic</option><option value="miss">Miss</option><option value="other">Unspecified hit</option><option value="unavailable">No outcome</option></select><select id="request-status-filter" aria-label="Request status"><option value="">All statuses</option><option value="success">Success</option><option value="completed">Completed</option><option value="error">Error</option></select><button class="btn" id="refresh-requests">Refresh</button><button class="btn" id="export-requests">Export CSV</button><button class="btn danger" id="clear-history">Clear History</button></div><div id="request-table"></div><div class="pagination"><button class="btn small" id="request-prev">Previous</button><span id="request-page-label"></span><button class="btn small" id="request-next">Next</button></div>`)}
+  root.innerHTML=`<div class="kpi-grid">${kpi("Recorded Requests",num(items.length),"Up to 500 recent requests","R","blue")}${kpi("Used Tokens",num(items.reduce((n,x)=>n+Number(x.consumed_tokens??x.total_tokens??0),0)),"Recorded usage","T","cyan")}${kpi("Saved Tokens",num(items.reduce((n,x)=>n+Number(x.saved_tokens||0),0)),"Estimated cache savings","S","green")}${kpi("Total Cost",moneyShort(items.reduce((n,x)=>n+Number(x.cost||0),0)),"Calculated from provider pricing","$","gold")}</div>${card("Request History",`<div class="page-toolbar compact-toolbar"><input id="request-search" aria-label="Search requests" placeholder="Search request, question, provider…"><select id="request-cache-filter" aria-label="Cache outcome"><option value="">All cache types</option><option value="exact">Exact</option><option value="semantic">Semantic</option><option value="miss">Miss</option><option value="bypassed">Bypassed</option><option value="other">Unspecified hit</option><option value="unavailable">No outcome</option></select><select id="request-status-filter" aria-label="Request status"><option value="">All statuses</option><option value="success">Success</option><option value="completed">Completed</option><option value="error">Error</option></select><button class="btn" id="refresh-requests">Refresh</button><button class="btn" id="export-requests">Export CSV</button><button class="btn danger" id="clear-history">Clear History</button></div><div id="request-table"></div><div class="pagination"><button class="btn small" id="request-prev">Previous</button><span id="request-page-label"></span><button class="btn small" id="request-next">Next</button></div>`)}
   `;
   ["request-search","request-cache-filter","request-status-filter"].forEach(id=>document.getElementById(id).oninput=()=>{currentPage=1;render()});document.getElementById("request-prev").onclick=()=>{currentPage--;render()};document.getElementById("request-next").onclick=()=>{currentPage++;render()};document.getElementById("refresh-requests").onclick=requestsPage;document.getElementById("clear-history").onclick=async()=>{if(!confirm("Clear request history?"))return;try{await api("/api/history",{method:"DELETE"});toast("History cleared","success");requestsPage()}catch(e){toast(e.message,"error")}};document.getElementById("export-requests").onclick=()=>{const cols=["request_id","question","provider","model","cache_type","total_tokens","saved_tokens","cost","latency_ms","created_at"];const quote=value=>'"'+String(value??"").replace(/"/g,'""')+'"';const csv=[cols.join(","),...items.map(x=>cols.map(k=>quote(x[k])).join(","))].join("\n");const url=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));const link=document.createElement("a");link.href=url;link.download="gateway-requests.csv";link.click();URL.revokeObjectURL(url)};render();
   const requestedId = new URLSearchParams(location.search).get("id");
@@ -500,22 +703,40 @@ async function showRequest(id) {
       "Recorded cost":moneyShort(record.cost),
     };
     const {images: assets, ...metadata} = record;
+    setConsoleContext({
+      resource_type: "request",
+      resource_id: id,
+      selected_provider: record.provider || null,
+      selected_model: record.model || null,
+      provider: record.provider || null,
+      model: record.model || null,
+      status: record.status || null,
+    });
     content.innerHTML = `<div class="request-inspection-status">${cacheBadge(record)}${record.status ? statusBadge(record.status) : ""}</div>
       <div class="detail-grid compact">${Object.entries(summary).map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value ?? "—")}</strong></div>`).join("")}</div>
       <section class="request-message"><h3>Prompt</h3><p>${esc(record.question || "No prompt recorded.")}</p></section>
       ${images ? `<div class="request-images">${images}</div>` : ""}
       ${record.answer || record.error ? `<section class="request-message"><h3>${record.error ? "Error" : "Response"}</h3><p>${esc(record.error || record.answer)}</p></section>` : ""}
       <details><summary>Raw request record</summary><pre class="code-block">${esc(json(metadata))}</pre></details>
-      <div class="form-actions"><button class="btn primary" id="open-history-chat" type="button">Open in Playground</button></div>`;
+      <div class="form-actions"><button class="btn primary" id="open-history-chat" type="button">Ask Assistant about this request</button></div>`;
     modal.querySelector("#open-history-chat").onclick = () => {
-      sessionStorage.setItem(`ascg_open_history_${String(state.user?.id || "")}_${String(state.user?.workspace?.id || "")}`, id);
-      location.href = "/pages/playground.html";
+      modal.remove();
+      window.openGlobalChatDrawer?.({
+        context: {
+          resource_type: "request",
+          resource_id: id,
+          provider: record.provider || null,
+          model: record.model || null,
+          status: record.status || null,
+        },
+        prefill: `Analyze request ${id} (${record.model || "unknown model"}) and explain its latency/cache outcome.`,
+      });
     };
   } catch (error) {
     content.innerHTML = `<p role="alert">${esc(error.message)}</p>`;
   }
 }
-function showCacheDetail(item){const modal=document.createElement("div");modal.className="modal-backdrop";modal.innerHTML=`<div class="modal"><button class="modal-close">×</button><div class="modal-head"><div><span class="eyebrow">Cache detail</span><h2>${esc(item.cache_type||"Cache entry")}</h2></div></div><div class="detail-grid"><div><span>Cache key</span><strong class="mono">${esc(item.key||item.redis_key||"-")}</strong></div><div><span>Type</span><strong>${esc(item.cache_type||"-")}</strong></div><div><span>Original query</span><strong>${esc(item.question||"-")}</strong></div><div><span>Answer</span><strong>${esc(item.answer||"-")}</strong></div><div><span>Similarity</span><strong>${item.similarity==null?"—":esc(Number(item.similarity).toFixed(4))}</strong></div><div><span>Embedding</span><strong>${esc(item.embedding_bytes?`${item.embedding_bytes} bytes`:"—")}</strong></div></div><details><summary>Raw cache fields</summary><pre class="code-block">${esc(json(item.fields||{}))}</pre></details></div>`;document.body.appendChild(modal);modal.querySelector(".modal-close").onclick=()=>modal.remove();modal.onclick=e=>{if(e.target===modal)modal.remove()}}
+function showCacheDetail(item){setConsoleContext({resource_type:"cache_entry",resource_id:item.key||item.redis_key||null,cache_type:item.cache_type||null});const modal=document.createElement("div");modal.className="modal-backdrop";modal.innerHTML=`<div class="modal"><button class="modal-close">×</button><div class="modal-head"><div><span class="eyebrow">Cache detail</span><h2>${esc(item.cache_type||"Cache entry")}</h2></div></div><div class="detail-grid"><div><span>Cache key</span><strong class="mono">${esc(item.key||item.redis_key||"-")}</strong></div><div><span>Type</span><strong>${esc(item.cache_type||"-")}</strong></div><div><span>Original query</span><strong>${esc(item.question||"-")}</strong></div><div><span>Answer</span><strong>${esc(item.answer||"-")}</strong></div><div><span>Similarity</span><strong>${item.similarity==null?"—":esc(Number(item.similarity).toFixed(4))}</strong></div><div><span>Embedding</span><strong>${esc(item.embedding_bytes?`${item.embedding_bytes} bytes`:"—")}</strong></div></div><details><summary>Raw cache fields</summary><pre class="code-block">${esc(json(item.fields||{}))}</pre></details></div>`;document.body.appendChild(modal);modal.querySelector(".modal-close").onclick=()=>modal.remove();modal.onclick=e=>{if(e.target===modal)modal.remove()}}
 
 async function providersPage(){
  const root=document.getElementById("page-root");root.innerHTML=`<div class="loading">Loading providers…</div>`;
@@ -542,8 +763,18 @@ async function providersPage(){
     </div>
   </div>
   ${card("Provider connections", `<div class="page-toolbar compact-toolbar"><input id="provider-search" aria-label="Search providers or models" placeholder="Search providers or models…"><button class="btn" id="refresh-providers">Refresh</button></div><div id="provider-table"><div class="provider-connections">${renderRows()}</div></div>`)}
-  ${card("Routing models", table(["Provider","Model","Enabled","Description"], (r.models || []).map(model => `<tr><td>${esc(model.provider === "qwen_image" ? "Qwen" : model.provider)}</td><td>${esc(model.model)}</td><td>${statusBadge(model.enabled ? "Enabled" : "Disabled")}</td><td>${esc(model.description || "—")}</td></tr>`), "No routing models configured"))}
+  ${card("Routing models", table(["Provider","Model","Enabled","Description"], (r.models || []).map(model => `<tr><td>${esc(model.provider === "qwen_image" ? "Qwen" : model.provider)}</td><td><button type="button" class="btn small" aria-pressed="false" data-context-model="${esc(model.model)}" data-context-provider="${esc(model.provider)}">${esc(model.model)}</button></td><td>${statusBadge(model.enabled ? "Enabled" : "Disabled")}</td><td>${esc(model.description || "—")}</td></tr>`), "No routing models configured"))}
   <div id="provider-modal-root"></div>`;
+  root.querySelectorAll("[data-context-model]").forEach(button => {
+    button.onclick = () => {
+      root.querySelectorAll("[data-context-model][aria-pressed=true]").forEach(item => item.setAttribute("aria-pressed", "false"));
+      button.setAttribute("aria-pressed", "true");
+      setConsoleContext({
+        selected_provider:button.dataset.contextProvider, selected_model:button.dataset.contextModel,
+        resource_type:"model", resource_id:button.dataset.contextModel,
+      });
+    };
+  });
   const closeModal=()=>document.getElementById("provider-modal-root")?.replaceChildren();
   const runTest=async btn=>{const name=btn.dataset.testProvider,model=btn.dataset.testModel;btn.disabled=true;btn.textContent="Testing…";try{const d=await api("/api/providers/test",{method:"POST",body:JSON.stringify({name,model}),timeoutMs:30000});toast(`${name} connection succeeded · ${Number(d.latency_ms||0).toFixed(0)} ms`,"success")}catch(e){toast(`${name} test failed: ${e.message}`,"error")}finally{btn.disabled=false;btn.textContent="Test"}};
   const bindRows=()=>{root.querySelectorAll("[data-test-provider]").forEach(x=>x.onclick=()=>runTest(x));root.querySelectorAll("[data-use-provider]").forEach(x=>x.onclick=async()=>{try{await api("/api/settings",{method:"PATCH",body:JSON.stringify({default_provider:x.dataset.useProvider,default_model:x.dataset.useModel})});toast("Default provider updated","success");providersPage()}catch(e){toast(e.message,"error")}});root.querySelectorAll("[data-manage-models]").forEach(x=>x.onclick=()=>{const p=providers.find(v=>v.name===x.dataset.manageModels);if(!p)return;document.getElementById("provider-modal-root").innerHTML=`<div class="modal-backdrop"><div class="modal provider-modal"><button class="modal-close" id="close-models">×</button><div class="modal-head"><span class="eyebrow">Model management</span><h2>${esc(p.name)}</h2></div><p class="muted">Add models that use this provider's existing endpoint and credentials. Separate names with commas.</p><form id="models-form" class="settings-form"><label>Models<input id="managed-models" value="${esc((p.models||[]).join(", "))}" required></label><div id="models-status" class="muted"></div><div class="form-actions"><button type="button" class="btn" id="close-models-2">Cancel</button><button class="btn primary">Save models</button></div></form></div></div>`;const close=()=>document.getElementById("provider-modal-root")?.replaceChildren();document.getElementById("close-models").onclick=close;document.getElementById("close-models-2").onclick=close;document.getElementById("models-form").onsubmit=async e=>{e.preventDefault();const models=document.getElementById("managed-models").value.split(",").map(v=>v.trim()).filter(Boolean);try{await api(`/api/providers/${encodeURIComponent(p.name)}/models`,{method:"PATCH",body:JSON.stringify({models})});toast("Models updated","success");close();providersPage()}catch(err){document.getElementById("models-status").textContent=err.message}}});root.querySelectorAll("[data-delete-provider]").forEach(x=>x.onclick=async()=>{if(!confirm(`Delete ${x.dataset.deleteProvider}?`))return;try{await api(`/api/providers/${encodeURIComponent(x.dataset.deleteProvider)}`,{method:"DELETE"});toast("Provider deleted","success");providersPage()}catch(e){toast(e.message,"error")}})};
@@ -595,7 +826,7 @@ async function metricsPage() {
       });
       if (!records.length) {
         const empty = all.length ? "No requests match the selected dates." : "Usage appears here after your first recorded request.";
-        content.innerHTML = card("No request data", `<div class="empty-state"><strong>${esc(empty)}</strong>${all.length ? "" : '<a class="btn" href="/pages/playground.html">Open Playground</a>'}</div>`);
+        content.innerHTML = card("No request data", `<div class="empty-state"><strong>${esc(empty)}</strong>${all.length ? "" : '<button type="button" class="btn" data-open-chat-drawer>Open Assistant</button>'}</div>`);
         return;
       }
       const trend = historyCharts(records);
@@ -634,6 +865,9 @@ async function metricsPage() {
       content.querySelectorAll("[data-request-detail]").forEach(trigger => {
         trigger.onclick = () => showRequest(trigger.dataset.requestDetail);
       });
+      setConsoleContext({
+        time_range:[from.value, through.value].filter(Boolean).join(" to ") || null,
+      });
     };
     from.onchange = through.onchange = render;
     root.querySelectorAll("[data-analytics-tab]").forEach(tab => {
@@ -666,14 +900,13 @@ async function systemPage(){
  const root=document.getElementById("page-root");
  root.innerHTML=`<div class="loading">Loading system…</div>`;
  try{
-  const [s,l,h,c]=await Promise.all([
+  const [s,h,c]=await Promise.all([
    api("/api/system"),
-   api("/api/lifecycle"),
    api("/health").catch(e=>({error:e.message})),
    api("/cache/stats").catch(e=>({error:e.message}))
   ]);
-  const app=s.application||{}, r=s.redis||{};
-  root.innerHTML=`<div class="system-banner ${h?.status==="ok"||h?.status==="healthy"?"good":"warn"}"><div><span class="eyebrow">Runtime diagnostics</span><h2>${esc(app.name||s.gateway?.name||"AI Semantic Cache Gateway")}</h2></div><span>${r.connected?"Redis connected":"Redis unavailable"}</span></div><div class="two-col">${card("Application & Gateway",`<div class="detail-grid compact"><div><span>Name</span><strong>${esc(app.name||s.gateway?.name||"—")}</strong></div><div><span>Version</span><strong>${esc(app.version||s.gateway?.version||"—")}</strong></div><div><span>Provider</span><strong>${esc(s.gateway?.provider||"—")}</strong></div><div><span>Model</span><strong>${esc(s.gateway?.model||"—")}</strong></div><div><span>Python</span><strong>${esc(s.runtime?.python||"-")}</strong></div><div><span>Platform</span><strong>${esc(s.runtime?.platform||"-")}</strong></div></div>`)}${card("Redis / Cache",`<div class="detail-grid compact"><div><span>Connected</span><strong>${r.connected?"Yes":"No"}</strong></div><div><span>Host</span><strong>${esc(r.host||"-")}</strong></div><div><span>Port</span><strong>${esc(r.port??"-")}</strong></div><div><span>Index</span><strong>${esc(r.index_name||r.index||"—")}</strong></div><div><span>Algorithm</span><strong>${esc(r.algorithm||"-")}</strong></div><div><span>Distance</span><strong>${esc(r.distance_metric||"-")}</strong></div><div><span>Vector Dimension</span><strong>${esc(r.vector_dim??r.vector_dimension??"—")}</strong></div><div><span>Threshold</span><strong>${esc(s.cache?.threshold??c.threshold??"—")}</strong></div></div>`)}</div>${card("Embedding & Runtime",`<div class="detail-grid compact"><div><span>Embedding model</span><strong>${esc(s.embedding?.model||"-")}</strong></div><div><span>Python</span><strong>${esc(s.runtime?.python||"-")}</strong></div><div><span>Platform</span><strong>${esc(s.runtime?.platform||"-")}</strong></div></div>`)}${card("Lifecycle",`<pre class="code-block">${esc(json(l))}</pre>`)}${card("Health",`<pre class="code-block">${esc(json(h))}</pre>`)}${card("Cache Stats",`<pre class="code-block">${esc(json(c))}</pre>`)}`;
+  const app=s.application||{}, r=s.redis||{}, l=s.lifecycle||{};
+  root.innerHTML=`<div class="system-banner ${h?.status==="ok"||h?.status==="healthy"?"good":"warn"}"><div><span class="eyebrow">Runtime diagnostics</span><h2>${esc(app.name||s.gateway?.name||"Agent Gateway")}</h2></div><span>${r.connected?"Redis connected":"Redis unavailable"}</span></div><div class="two-col">${card("Application & Gateway",`<div class="detail-grid compact"><div><span>Name</span><strong>${esc(app.name||s.gateway?.name||"—")}</strong></div><div><span>Version</span><strong>${esc(app.version||s.gateway?.version||"—")}</strong></div><div><span>Provider</span><strong>${esc(s.gateway?.provider||"—")}</strong></div><div><span>Model</span><strong>${esc(s.gateway?.model||"—")}</strong></div><div><span>Python</span><strong>${esc(s.runtime?.python||"-")}</strong></div><div><span>Platform</span><strong>${esc(s.runtime?.platform||"-")}</strong></div></div>`)}${card("Redis / Cache",`<div class="detail-grid compact"><div><span>Connected</span><strong>${r.connected?"Yes":"No"}</strong></div><div><span>Host</span><strong>${esc(r.host||"-")}</strong></div><div><span>Port</span><strong>${esc(r.port??"-")}</strong></div><div><span>Index</span><strong>${esc(r.index_name||r.index||"—")}</strong></div><div><span>Algorithm</span><strong>${esc(r.algorithm||"-")}</strong></div><div><span>Distance</span><strong>${esc(r.distance_metric||"-")}</strong></div><div><span>Vector Dimension</span><strong>${esc(r.vector_dim??r.vector_dimension??"—")}</strong></div><div><span>Threshold</span><strong>${esc(s.cache?.threshold??c.threshold??"—")}</strong></div></div>`)}</div>${card("Embedding & Runtime",`<div class="detail-grid compact"><div><span>Embedding model</span><strong>${esc(s.embedding?.model||"-")}</strong></div><div><span>Python</span><strong>${esc(s.runtime?.python||"-")}</strong></div><div><span>Platform</span><strong>${esc(s.runtime?.platform||"-")}</strong></div></div>`)}${card("Lifecycle",`<pre class="code-block">${esc(json(l))}</pre>`)}${card("Health",`<pre class="code-block">${esc(json(h))}</pre>`)}${card("Cache Stats",`<pre class="code-block">${esc(json(c))}</pre>`)}`;
  }catch(e){root.innerHTML=`<div class="error-panel"><h2>System unavailable</h2><p>${esc(e.message)}</p></div>`}
 }
 
@@ -708,14 +941,15 @@ async function settingsPage(){
   const body=()=>{
    if(active==="General")return form(`<div class="field-grid"><label>Application name<input id="set-app-name" value="${esc(g.app_name||d.application?.name||"")}" required></label><label>Environment<input value="${esc(g.environment||"development")}" disabled></label><label>Version<input value="${esc(g.version||d.application?.version||"")}" disabled></label><label>API port<input value="${esc(d.application?.port||8000)}" disabled></label></div><p class="muted">Application name is stored in the gateway runtime configuration. Environment and port are read-only process settings.</p>`);
    if(active==="AI Configuration")return form(`<div class="field-grid"><label>Default provider<select id="set-provider">${providerOptions||`<option value="">No configured provider</option>`}</select></label><label>Default model<select id="set-model">${modelOptions||`<option value="${esc(a.default_model||"")}">${esc(a.default_model||"No configured model")}</option>`}</select></label><label>Request timeout (seconds)<input id="set-timeout" type="number" min="1" max="600" value="${esc(a.timeout??d.llm?.timeout??30)}"></label><label>Max retries<input id="set-retries" type="number" min="0" max="5" value="${esc(a.max_retries??d.llm?.max_retries??0)}"></label></div><div class="setting-list">${info("Cost tracking",a.cost_tracking?"Enabled":"Disabled")}${info("Configured providers",(p.providers||[]).filter(x=>x.configured).length)}</div>`);
-   if(active==="Cache Settings")return form(`<div class="toggle-list"><label class="check"><input id="set-exact" type="checkbox" ${c.exact_enabled!==false?"checked":""}> Enable Exact Cache</label><label class="check"><input id="set-semantic" type="checkbox" ${c.semantic_enabled!==false?"checked":""}> Enable Semantic Cache</label></div><div class="field-grid"><label>Similarity threshold<input id="set-threshold" type="number" min="0" max="1" step="0.01" value="${esc(Number(c.threshold??0.75).toFixed(2))}"></label><label>Cache TTL (seconds)<input id="set-ttl" type="number" min="60" max="604800" value="${esc(c.ttl??86400)}"></label><label>Max cached answer length<input id="set-max-answer" type="number" min="256" max="200000" value="${esc(c.max_answer_length??20000)}"></label><label>Embedding model<input value="${esc(d.embedding?.model||"")}" disabled></label></div><div class="setting-list">${info("Redis",d.redis?.connected?"Connected":"Unavailable")}${info("Vector index",c.index_name)}${info("Distance metric",c.distance_metric)}${info("Vector dimension",c.vector_dimension)}</div>`);
+   if(active==="Cache Settings")return form(`<p class="muted">Optional answer reuse for automatic text requests. Agent runs always skip this cache. <a class="panel-link" href="/pages/cache.html">Inspect cached answers</a></p><div class="toggle-list"><label class="check"><input id="set-exact" type="checkbox" ${c.exact_enabled!==false?"checked":""}> Enable Exact Cache</label><label class="check"><input id="set-semantic" type="checkbox" ${c.semantic_enabled!==false?"checked":""}> Enable Semantic Cache</label></div><div class="field-grid"><label>Similarity threshold<input id="set-threshold" type="number" min="0" max="1" step="0.01" value="${esc(Number(c.threshold??0.75).toFixed(2))}"></label><label>Cache TTL (seconds)<input id="set-ttl" type="number" min="60" max="604800" value="${esc(c.ttl??86400)}"></label><label>Max cached answer length<input id="set-max-answer" type="number" min="256" max="200000" value="${esc(c.max_answer_length??20000)}"></label><label>Embedding model<input value="${esc(d.embedding?.model||"")}" disabled></label></div><div class="setting-list">${info("Redis",d.redis?.connected?"Connected":"Unavailable")}${info("Vector index",c.index_name)}${info("Distance metric",c.distance_metric)}${info("Vector dimension",c.vector_dimension)}</div>`);
    if(active==="Database")return `${card("Database",`<div class="setting-list">${info("Engine",d.database?.type)}${info("Path",d.database?.path)}${info("Status",d.database?.status)}${info("Recorded requests","Available through Requests")}</div><p class="muted">This project uses SQLite for request history. Redis remains the cache and vector-search backend.</p><div class="form-actions"><a class="btn" href="/pages/requests.html">Open Request History</a><button class="btn danger" id="settings-clear-history" type="button">Clear History</button></div>`)}${card("Redis Connection",`<div class="setting-list">${info("Host",d.redis?.host)}${info("Port",d.redis?.port)}${info("Status",d.redis?.connected?"Connected":"Unavailable")}</div>`)}`;
-   if(active==="Logging")return form(`<div class="field-grid"><label>Log level<select id="set-log-level">${["DEBUG","INFO","WARNING","ERROR","CRITICAL"].map(x=>`<option ${String(l.level||"INFO").toUpperCase()===x?"selected":""}>${x}</option>`).join("")}</select></label><label>Log file<input id="set-log-file" value="${esc(l.file||"logs/gateway.log")}"></label></div><label class="check"><input id="set-log-file-enabled" type="checkbox" ${l.to_file?"checked":""}> Write application logs to file</label><p class="muted">Changes apply to the running process and are retained in the runtime settings file.</p>`);
+   if(active==="Logging")return form(`<div class="field-grid"><label>Log level<select id="set-log-level">${["DEBUG","INFO","WARNING","ERROR","CRITICAL"].map(x=>`<option value="${x}" data-no-i18n ${String(l.level||"INFO").toUpperCase()===x?"selected":""}>${x}</option>`).join("")}</select></label><label>Log file<input id="set-log-file" value="${esc(l.file||"logs/gateway.log")}"></label></div><label class="check"><input id="set-log-file-enabled" type="checkbox" ${l.to_file?"checked":""}> Write application logs to file</label><p class="muted">Changes apply to the running process and are retained in the runtime settings file.</p>`);
    if(active==="Security")return form(`<div class="setting-list">${info("Authentication",sec.auth_enabled?"Enabled":"Not configured")}${info("Secret key",sec.secret_configured?"Configured":"Missing")}</div><div class="field-grid"><label>Access token expiration (hours)<input id="set-token-hours" type="number" min="1" max="720" value="${esc(sec.token_expiration_hours||24)}"></label></div><p class="muted">API secret keys remain in environment variables and are never shown or saved by this page.</p>`);
    if(active==="Notification")return form(`<div class="setting-list">${info("SMTP",n.smtp_configured?"Configured":"Not configured")}${info("From email",n.from_email||"-")}</div><label class="check"><input id="set-notifications" type="checkbox" ${n.enabled?"checked":""}> Enable notification hooks</label><p class="muted">Email delivery still requires SMTP credentials in the backend environment.</p>`);
    return card("About",`<div class="setting-list">${info("Application",d.about?.name||d.application?.name)}${info("Version",d.about?.version||d.application?.version)}${info("Embedding model",d.embedding?.model)}${info("Runtime",g.environment||"development")}</div><h3>Enabled capabilities</h3><div class="tag-list">${(d.about?.features||[]).map(x=>`<span class="badge good">${esc(x)}</span>`).join("")}</div><p class="muted">The Settings page now reflects the live gateway configuration. Provider secrets and process-only values remain protected.</p>`);
   };
   root.innerHTML=`<div class="settings-layout"><aside class="settings-nav"><div class="eyebrow">Gateway settings</div>${sections.map(x=>`<button class="settings-tab ${x===active?"active":""}" data-settings-section="${esc(x)}">${esc(x)}</button>`).join("")}</aside><div class="settings-content"><div class="settings-heading"><div><span class="eyebrow">Configuration</span><h2>${esc(active)}</h2><p>Manage the live gateway behavior and inspect connected services.</p></div><button class="btn" id="settings-refresh">Refresh</button></div>${body()}</div></div>`;
+  setConsoleContext({resource_type:"settings_section",resource_id:active});
   root.querySelectorAll("[data-settings-section]").forEach(button=>button.onclick=()=>{localStorage.setItem("ascg_settings_section",button.dataset.settingsSection);const url=new URL(location.href);url.searchParams.set("section",button.dataset.settingsSection);history.replaceState(null,"",url);settingsPage()});
   document.getElementById("settings-refresh").onclick=settingsPage;
   const provider=document.getElementById("set-provider"),model=document.getElementById("set-model");
@@ -726,169 +960,32 @@ async function settingsPage(){
  }catch(e){root.innerHTML=`<div class="error-panel"><h2>Settings unavailable</h2><p>${esc(e.message)}</p>${button("Retry","btn primary",'id="retry-settings"')}</div>`;document.getElementById("retry-settings")?.addEventListener("click",settingsPage)}}
 
 
-const PLAYGROUND_TABS = [
-  ["chat","Chat","playground"],
-  ["raw","Raw Request","code"],
-  ["routing","Routing Preview","route"],
-  ["batch","Batch Test","layers"],
-];
-
-async function playgroundPage() {
-  const root = document.getElementById("page-root");
-  root.innerHTML = '<div class="loading" role="status">Loading Playground…</div>';
-  try {
-    const [models, onboarding] = await Promise.all([api("/api/routing/models"), api("/api/onboarding")]);
-    if (!onboarding.configured_provider_count || !onboarding.verified_provider_count || !(models.models || []).length) {
-      const needsVerification = Boolean(onboarding.configured_provider_count);
-      root.innerHTML = `<div class="empty-state playground-onboarding"><span class="workbench-mark">${uiIcon("providers")}</span><strong>${needsVerification ? "Verify a provider to start" : "Connect a provider to start"}</strong><p>${needsVerification ? "Test a saved provider connection before sending requests." : "Add your provider’s API key to run text or image requests."}</p><a class="btn primary" href="${needsVerification ? "/pages/providers.html" : "/pages/providers.html?add=1"}">${needsVerification ? "Open Providers" : "Add a provider"}</a></div>`;
-      return;
-    }
-    const options = models.models.map(model => `<option value="${esc(model.model)}">${esc(model.provider === "qwen_image" ? "Qwen" : model.provider)} · ${esc(model.model)}</option>`).join("");
-    root.innerHTML = `<div class="pg-tabs" aria-label="Playground modes">${PLAYGROUND_TABS.map(([key, name, icon]) => `<button type="button" class="pg-tab" data-tab="${key}" aria-controls="pg-mode-${key}">${uiIcon(icon)} ${name}</button>`).join("")}</div>
-      <div id="pg-tab-content">${PLAYGROUND_TABS.map(([key]) => `<section class="pg-mode" id="pg-mode-${key}" hidden></section>`).join("")}</div>`;
-    const renderers = {chat: node => renderChat(node, options), raw:renderRaw, routing:renderRouting, batch:renderBatch};
-    const tabs = [...root.querySelectorAll(".pg-tab")];
-    const select = key => {
-      const selected = Object.hasOwn(renderers, key) ? key : "chat";
-      closeChatFullscreen();
-      tabs.forEach(tab => {
-        const active = tab.dataset.tab === selected;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-pressed", String(active));
-        document.getElementById(`pg-mode-${tab.dataset.tab}`).hidden = !active;
-      });
-      const node = document.getElementById(`pg-mode-${selected}`);
-      if (!node.hasChildNodes()) renderers[selected](node);
-      if (selected === "chat") scrollChatToLatest();
-    };
-    const selectFromUrl = () => select(new URLSearchParams(location.search).get("tab"));
-    selectFromUrl();
-    tabs.forEach(tab => {
-      tab.onclick = () => {
-        if (tab.classList.contains("active")) return;
-        const url = new URL(location.href);
-        if (tab.dataset.tab === "chat") url.searchParams.delete("tab");
-        else url.searchParams.set("tab", tab.dataset.tab);
-        history.pushState(null, "", url);
-        selectFromUrl();
-      };
-    });
-    window.addEventListener("popstate", selectFromUrl);
-  } catch (error) {
-    root.innerHTML = `<div class="error-panel"><h2>Playground unavailable</h2><p>${esc(error.message)}</p></div>`;
-  }
-}
-
-function workbench(intro, editor, output) {
-  return `<div class="playground-workbench"><p class="workbench-intro">${esc(intro)}</p><div class="workbench-grid">${editor}${output}</div></div>`;
-}
-
 function requestHistoryLink(id) {
   return id ? `<a class="btn small" href="/pages/requests.html?id=${esc(encodeURIComponent(id))}">Open in Requests</a>` : "";
-}
-
-function renderRaw(root) {
-  const template = json({model:"auto", messages:[{role:"user", content:""}]});
-  root.innerHTML = workbench("Send a JSON payload to the Playground endpoint and inspect the full response.",
-    card("Request body", `<div class="endpoint-card"><span>POST</span><code>/api/playground</code></div>
-      <label class="sr-only" for="raw-json">JSON request body</label>
-      <textarea class="workbench-editor code-editor" id="raw-json" rows="12" spellcheck="false">${esc(template)}</textarea>
-      <div class="form-actions"><button class="btn primary" id="raw-send" type="button">Send raw request</button></div>`),
-    card("Response", `<div id="raw-output"><p class="workbench-empty">Send a request to view its JSON response here.</p></div>`));
-  const trigger = document.getElementById("raw-send");
-  const output = document.getElementById("raw-output");
-  trigger.onclick = async () => {
-    try {
-      const body = JSON.parse(document.getElementById("raw-json").value);
-      trigger.disabled = true;
-      output.innerHTML = '<p class="workbench-empty" role="status">Waiting for the gateway…</p>';
-      const data = await api("/api/playground", {method:"POST", body:JSON.stringify(body), timeoutMs:120000});
-      const response = data.response || data;
-      output.innerHTML = `<div class="workbench-result-meta">${statusBadge("Completed")}${requestHistoryLink(response.request_id || response.context?.request_id)}</div><pre class="code-block" id="raw-response">${esc(json(data))}</pre>`;
-    } catch (error) {
-      output.innerHTML = `<p class="workbench-empty" role="alert">${esc(error.message)}</p>`;
-    } finally {
-      trigger.disabled = false;
-    }
-  };
-}
-
-function renderRouting(root) {
-  root.innerHTML = workbench("Check which model the gateway would choose for a prompt before running it.",
-    card("Prompt", `<label class="sr-only" for="route-message">Prompt to route</label><textarea id="route-message" class="workbench-editor" rows="9" placeholder="Enter a prompt to preview its route…"></textarea><div class="form-actions"><button class="btn primary" id="route-run" type="button">Preview routing</button></div>`),
-    card("Routing decision", '<div id="route-result"><p class="workbench-empty">Model selection and reasons will appear here.</p></div>'));
-  const trigger = document.getElementById("route-run");
-  trigger.onclick = async () => {
-    const text = document.getElementById("route-message").value.trim();
-    if (!text) return toast("Enter a prompt first", "error");
-    const output = document.getElementById("route-result");
-    trigger.disabled = true;
-    output.innerHTML = '<p class="workbench-empty" role="status">Checking available models…</p>';
-    try {
-      const data = await api("/api/routing/diagnostics", {method:"POST", body:JSON.stringify({messages:[{role:"user", content:text}]})});
-      const selected = data.selected;
-      output.innerHTML = selected ? `<div class="route-result">
-        <div class="route-selected"><span class="workbench-mark">${uiIcon("route")}</span><div><span>${esc(selected.provider)}</span><strong>${esc(selected.model)}</strong></div></div>
-        <dl class="workbench-measurements"><div><dt>Score</dt><dd>${esc(selected.score ?? "—")}</dd></div><div><dt>Confidence</dt><dd>${esc(selected.confidence ?? "—")}</dd></div></dl>
-        ${selected.reasons?.length ? `<h3>Why it was selected</h3><ul>${selected.reasons.map(reason => `<li>${esc(reason)}</li>`).join("")}</ul>` : ""}
-      </div>` : '<p class="workbench-empty">No model was selected for this prompt.</p>';
-    } catch (error) {
-      output.innerHTML = `<p class="workbench-empty" role="alert">${esc(error.message)}</p>`;
-    } finally {
-      trigger.disabled = false;
-    }
-  };
-}
-
-function renderBatch(root) {
-  root.innerHTML = workbench("Enter one prompt per line. The gateway runs them in order with automatic model selection.",
-    card("Prompts", `<label class="sr-only" for="batch-input">Batch prompts</label><textarea id="batch-input" class="workbench-editor" rows="11" placeholder="Enter one prompt per line…"></textarea><div class="form-actions"><button class="btn primary" id="batch-run" type="button">Run batch</button></div>`),
-    card("Batch results", '<div id="batch-results"><p class="workbench-empty">Run a batch to see the outcome for each prompt.</p></div>'));
-  document.getElementById("batch-run").onclick = runBatch;
-}
-
-async function runBatch() {
-  const lines = document.getElementById("batch-input").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (!lines.length) return toast("Enter at least one prompt", "error");
-  const trigger = document.getElementById("batch-run");
-  const output = document.getElementById("batch-results");
-  trigger.disabled = true;
-  output.innerHTML = `<p class="batch-progress" role="status">Running 0 of ${lines.length} requests</p><ol class="batch-results-list"></ol>`;
-  const progress = output.querySelector(".batch-progress");
-  const results = output.querySelector("ol");
-  let errors = 0;
-  try {
-    for (const text of lines) {
-      const row = document.createElement("li");
-      row.className = "batch-row";
-      try {
-        const data = await api("/api/playground", {method:"POST", body:JSON.stringify({model:"auto", messages:[{role:"user",content:text}], user:state.user?.email || null}), timeoutMs:120000});
-        const response = data.response || data;
-        row.innerHTML = `<div><strong>${esc(short(text,100))}</strong><span>${esc(response.llm?.model || response.model || "Completed")}</span></div><div>${cacheBadge(response)}${requestHistoryLink(response.request_id || response.context?.request_id)}</div>`;
-      } catch (error) {
-        errors++;
-        row.innerHTML = `<div><strong>${esc(short(text,100))}</strong><span>${esc(error.message)}</span></div>${statusBadge("Error")}`;
-      }
-      results.append(row);
-      progress.textContent = `Completed ${results.children.length} of ${lines.length} requests · ${errors} failed`;
-    }
-  } finally {
-    trigger.disabled = false;
-  }
 }
 
 function onboardingCard(data){
  if(!data?.show_getting_started)return "";
  const state=data.state||"no_provider";
  const copy={
-  no_provider:{title:"Welcome to AI Semantic Cache Gateway",subtitle:"Connect your first AI provider and start using your gateway in minutes."},
-  needs_verification:{title:"Finish connecting your provider",subtitle:"Your provider is saved securely. Test the connection to unlock the Playground."},
-  ready_for_playground:{title:"Your gateway is ready",subtitle:"Send your first request in Playground, then explore your usage and analytics."}
- }[state]||{title:"Welcome to AI Semantic Cache Gateway",subtitle:"Connect your first AI provider and start using your gateway in minutes."};
- const primary=data.primary_action||{label:"Add Your First Provider",href:"/pages/providers.html?add=1"};
+  no_provider:{title:"Welcome to Agent Gateway",subtitle:"Connect your first AI provider and start using your gateway in minutes."},
+  needs_verification:{title:"Finish connecting your provider",subtitle:"Your provider is saved securely. Test the connection to start sending requests."},
+  ready_for_playground:{title:"Your gateway is ready",subtitle:"Open the global Assistant drawer (Ctrl+J / ⌘J) to send your first request, then explore usage and analytics."}
+ }[state]||{title:"Welcome to Agent Gateway",subtitle:"Connect your first AI provider and start using your gateway in minutes."};
+ const rawPrimary=data.primary_action||{label:"Add Your First Provider",href:"/pages/providers.html?add=1"};
+ const isDrawerHref=href=>String(href||"").includes("/pages/playground.html");
+ const primaryBtn=isDrawerHref(rawPrimary.href)
+  ? `<button type="button" class="btn primary onboarding-primary" data-open-chat-drawer>Open Assistant</button>`
+  : `<a class="btn primary onboarding-primary" href="${esc(rawPrimary.href)}">${esc(rawPrimary.label)}</a>`;
  const statusLabel=value=>value==="completed"?"Completed":value==="current"?"Current":"Locked";
- const steps=(data.steps||[]).map((step,index)=>{const locked=step.status==="locked";return `<article class="onboarding-step ${esc(step.status||"locked")}"><div class="onboarding-step-top"><span class="onboarding-step-icon">${index+1}</span><span class="onboarding-status ${esc(step.status||"locked")}">${statusLabel(step.status)}</span></div><h3>${esc(step.title)}</h3><p>${esc(step.description)}</p>${locked?"":`<a class="btn small" href="${esc(step.href||"#")}">${esc(step.action||"Open")}</a>`}</article>`}).join("");
- return `<section class="getting-started" aria-labelledby="getting-started-title"><div class="getting-started-copy"><span class="eyebrow">Getting started</span><h2 id="getting-started-title">${esc(copy.title)}</h2><p>${esc(copy.subtitle)}</p></div><div class="onboarding-actions"><a class="btn primary onboarding-primary" href="${esc(primary.href)}">${esc(primary.label)}</a><a class="btn onboarding-secondary" href="${esc(data.learn_href||"/pages/playground.html?tab=routing")}">Learn How It Works</a></div><div class="onboarding-steps" aria-label="Getting started steps">${steps}</div></section>`;
+ const steps=(data.steps||[]).map((step,index)=>{
+  const locked=step.status==="locked";
+  const actionEl=locked?"":(isDrawerHref(step.href)
+   ? `<button type="button" class="btn small" data-open-chat-drawer>Open Assistant</button>`
+   : `<a class="btn small" href="${esc(step.href||"#")}">${esc(step.action||"Open")}</a>`);
+  return `<article class="onboarding-step ${esc(step.status||"locked")}"><div class="onboarding-step-top"><span class="onboarding-step-icon">${index+1}</span><span class="onboarding-status ${esc(step.status||"locked")}">${statusLabel(step.status)}</span></div><h3>${esc(step.title)}</h3><p>${esc(step.description)}</p>${actionEl}</article>`;
+ }).join("");
+ return `<section class="getting-started" aria-labelledby="getting-started-title"><div class="getting-started-copy"><span class="eyebrow">Getting started</span><h2 id="getting-started-title">${esc(copy.title)}</h2><p>${esc(copy.subtitle)}</p></div><div class="onboarding-actions">${primaryBtn}</div><div class="onboarding-steps" aria-label="Getting started steps">${steps}</div></section>`;
 }
 
 function authPage(kind){
@@ -901,18 +998,19 @@ function authPage(kind){
  root.innerHTML = `<div class="auth-shell">
   <section class="auth-story">
     ${brand()}
-    <div class="auth-story-copy"><h2>One gateway for your model requests.</h2><p>Connect a provider, test routing, and see when the cache answers a request.</p></div>
-    <div class="auth-flow" aria-label="Prompt, gateway, then cache or model provider">
+    <div class="auth-story-copy"><h2>Run agents with control over every change.</h2><p>Connect models, follow tool calls and approve workspace changes.</p></div>
+    <div class="auth-flow" aria-label="Task, gateway and tools">
       <div><span class="workbench-mark">${uiIcon("playground")}</span><strong>Prompt</strong></div>
       <span class="auth-flow-line" aria-hidden="true"></span>
       <div><span class="workbench-mark">${uiIcon("gateway")}</span><strong>Gateway</strong></div>
       <span class="auth-flow-line" aria-hidden="true"></span>
-      <div><span class="workbench-mark">${uiIcon("cache")}</span><strong>Cache or provider</strong></div>
+      <div><span class="workbench-mark">${uiIcon("cache")}</span><strong>Agent tools</strong></div>
     </div>
   </section>
   <div class="auth-card">
+    <div class="auth-lang-bar"><button class="icon-btn lang-toggle-btn" id="lang-toggle" type="button" data-no-i18n="true" title="切换为简体中文" aria-label="切换为简体中文">中</button></div>
     <div class="auth-mobile-brand">${brand()}</div>
-    <h1>Sign in</h1><p>Open your Semantic Gateway workspace.</p>
+    <h1>Sign in</h1><p>Open your Agent Gateway workspace.</p>
     <div class="oauth-actions">
       <a class="btn primary full oauth-btn github" href="/api/auth/oauth/github/start">${uiIcon("github")}Continue with GitHub</a>
       <a class="btn full oauth-btn google" href="/api/auth/oauth/google/start"><span class="google-mark" aria-hidden="true">G</span>Continue with Google</a>
@@ -920,11 +1018,24 @@ function authPage(kind){
     <div id="auth-error" role="alert" class="auth-error" ${message ? "" : "hidden"}>${esc(message)}</div>
   </div>
  </div>`;
+ const langBtn=document.getElementById("lang-toggle");
+ if(langBtn) langBtn.onclick=()=>window.toggleLanguage?.();
+ window.applyLanguage?.(window.getLanguage?.() || localStorage.getItem("ascg_lang"), {persist:false});
+}
+
+// Set the shared console's page before the translation layer captures the title.
+const consolePage = window.location?.pathname.match(/^\/pages\/([a-z]+)\.html$/)?.[1];
+if (consolePage && Object.hasOwn(PAGES, consolePage)) {
+  document.body.dataset.page = consolePage;
+  document.title = PAGES[consolePage].title + " · Agent Gateway";
 }
 
 async function init() {
   const current = page();
   ensureDesignSystem();
+  if (!window.__ascgI18nInitialized) {
+    try { await loadScriptOnce("ascg-i18n-js", "/js/i18n.js?v=20261213-1"); } catch {}
+  }
   try {
     state.user = await api("/api/auth/me", {allowAuthRedirect:false});
   } catch {
@@ -939,10 +1050,31 @@ async function init() {
   shell();
   renderIdentity();
   void loadStatus();
+  const drawerReady = ensureGlobalChatDrawer();
+  // Keep the first click while the drawer and its Markdown dependencies load.
+  document.getElementById("open-chat-drawer").onclick = async () => {
+    await drawerReady;
+    window.openGlobalChatDrawer?.();
+  };
+  document.addEventListener("click", async event => {
+    const trigger = event.target.closest("[data-open-chat-drawer]");
+    if (!trigger) return;
+    event.preventDefault();
+    if (document.body.classList.contains("mobile-nav-open")) document.getElementById("close-mobile-nav").click();
+    await drawerReady;
+    const panel = trigger.dataset.openChatDrawer || (trigger.querySelector("[data-pending-count]:not([hidden])") ? "approvals" : "chat");
+    window.openGlobalChatDrawer?.({panel, approval:trigger.dataset.approval});
+  });
+  const deepLink = new URLSearchParams(location.search).get("assistant");
+  if (["settings","memory","approvals","tools","chat"].includes(deepLink)) {
+    drawerReady.then(() => window.openGlobalChatDrawer?.({panel:deepLink}));
+    history.replaceState(null, "", location.pathname);
+  }
   const render = {
-    dashboard, playground:playgroundPage, cache:cachePage, requests:requestsPage,
+    dashboard:agentConsole,
+    cache:cachePage, requests:requestActivity,
     providers:providersPage, metrics:metricsPage, system:systemPage, admin:adminPage, settings:settingsPage,
-  }[current] || dashboard;
+  }[current] || agentConsole;
   await render();
 }
 
